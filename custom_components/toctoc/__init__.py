@@ -20,6 +20,7 @@ from homeassistant.core import (
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.typing import ConfigType
 
 from .bridge import BridgeClient
@@ -30,8 +31,10 @@ from .const import (
     CONF_BRIDGE_URL,
     CONF_LIVEKIT_URL,
     DOMAIN,
+    SIGNAL_UPDATE,
     SUBENTRY_INTERCOM,
 )
+from .frontend import async_register_frontend
 from .intercom import Intercom
 from .livekit import LiveKitClient
 
@@ -54,6 +57,9 @@ type TocTocConfigEntry = ConfigEntry[TocTocData]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the join API, shared by all config entries."""
     websocket_api.async_register_command(hass, ws_join)
+    websocket_api.async_register_command(hass, ws_subscribe)
+    if "frontend" in hass.config.components:
+        await async_register_frontend(hass)
 
     async def join_service(call: ServiceCall) -> ServiceResponse:
         if call.context.user_id is None:
@@ -104,6 +110,34 @@ def ws_join(
         connection.send_error(msg["id"], "no_active_call", str(err))
 
 
+@callback
+def all_intercoms(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """Public state of every loaded intercom."""
+    return [
+        intercom.info()
+        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+        for intercom in entry.runtime_data.intercoms.values()
+    ]
+
+
+@websocket_api.websocket_command({vol.Required("type"): "toctoc/subscribe"})
+@callback
+def ws_subscribe(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Send the intercoms, then again each time one of them changes."""
+
+    @callback
+    def send() -> None:
+        connection.send_message(
+            websocket_api.event_message(msg["id"], {"intercoms": all_intercoms(hass)})
+        )
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, SIGNAL_UPDATE, send)
+    connection.send_result(msg["id"])
+    send()
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bool:
     """Set up the LiveKit server and its intercoms."""
     session = async_get_clientsession(hass)
@@ -128,6 +162,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bo
     for intercom in intercoms.values():
         intercom.async_start()
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    async_dispatcher_send(hass, SIGNAL_UPDATE)
     return True
 
 
@@ -139,4 +174,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> b
     """Close active calls and unload platforms."""
     for intercom in entry.runtime_data.intercoms.values():
         await intercom.async_shutdown()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    # The entry still counts as loaded here: tell the interface once it is gone.
+    hass.loop.call_soon(async_dispatcher_send, hass, SIGNAL_UPDATE)
+    return unloaded

@@ -17,6 +17,7 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     DeviceSelector,
     DeviceSelectorConfig,
     EntitySelector,
@@ -24,12 +25,18 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 
 from .const import (
+    ANSWER_HA,
+    ANSWER_MEET,
+    CONF_ANSWER_WITH,
     CONF_API_KEY,
     CONF_API_SECRET,
     CONF_AUDIO_STREAM,
@@ -41,6 +48,7 @@ from .const import (
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
     CONF_RING_TIMEOUT,
+    CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
     CONF_VIDEO_STREAM,
@@ -169,6 +177,14 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
             key(CONF_NOTIFY_DEVICES): DeviceSelector(
                 DeviceSelectorConfig(integration="mobile_app", multiple=True)
             ),
+            key(CONF_ANSWER_WITH, False, ANSWER_HA): SelectSelector(
+                SelectSelectorConfig(
+                    options=[ANSWER_HA, ANSWER_MEET],
+                    translation_key=CONF_ANSWER_WITH,
+                    mode=SelectSelectorMode.LIST,
+                )
+            ),
+            key(CONF_RING_WHEN_SILENT, False, False): BooleanSelector(),
         }
     )
 

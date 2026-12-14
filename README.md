@@ -2,7 +2,7 @@
 
 Intégration Home Assistant qui transforme une sonnette en interphone : un appui crée un appel LiveKit, le pont y fait entrer la sonnette (image, son et haut-parleur) et chaque utilisateur HA peut rejoindre l'appel avec un jeton temporaire.
 
-> **État : version 0.2.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)). Il n'y a pas encore de fenêtre d'appel : le bouton **Répondre** des notifications ouvre LiveKit Meet.
+> **État : version 0.3.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)). Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement
 
@@ -37,7 +37,9 @@ ssh root@192.168.1.201 "ha core check && ha core restart"
 2. Sur la carte TocToc, **Ajouter un interphone** :
    - nom, entité déclencheur (par exemple `binary_sensor.sonnette_visiteur`), caméra facultative, délai sans réponse (5 à 300 s, 30 par défaut) ;
    - URL go2rtc `http://192.168.1.202:5000` et flux `sonnette_sub` (vidéo), `sonnette` (audio), `sonnette_brut` (parole). Si l'URL go2rtc est remplie, les trois flux sont obligatoires ;
-   - **Personnes à prévenir** et, facultatif, **Téléphones** (voir [Notifications](#notifications)).
+   - **Personnes à prévenir** et, facultatif, **Téléphones** (voir [Notifications](#notifications)) ;
+   - **Répondre ouvre** : la fenêtre d'appel de HA (par défaut) ou LiveKit Meet ;
+   - **Sonner même en mode silencieux** (désactivé par défaut, voir [Notifications](#notifications)).
 
 Les deux niveaux se modifient ensuite avec **Reconfigurer**.
 
@@ -45,8 +47,8 @@ Les deux niveaux se modifient ensuite avec **Reconfigurer**.
 
 Quand on sonne, chaque personne choisie reçoit sur l'app HA de son téléphone (Android pour l'instant) :
 
-- une notification sur le canal **d'alarme** Android (`alarm_stream`) : elle sonne même en mode silencieux ou Ne pas déranger. Elle affiche l'image de la caméra de l'interphone, si une caméra est configurée ;
-- un bouton **Répondre**, qui ouvre LiveKit Meet avec un jeton personnel déjà inclus. Toucher la notification fait la même chose.
+- une notification prioritaire sur le canal Android **Interphone** de l'app HA : elle respecte le mode silencieux. Ce canal est créé sur le téléphone à la première sonnerie ; ensuite, sa sonnerie, sa vibration et le passage outre Ne pas déranger se règlent dans Android (**Paramètres → Applications → Home Assistant → Notifications → Interphone**). Avec l'option **Sonner même en mode silencieux**, la notification passe par le canal **d'alarme** (`alarm_stream`) et sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Elle affiche l'image de la caméra de l'interphone, si une caméra est configurée ;
+- un bouton **Répondre**, qui ouvre l'app HA sur le panneau **Interphone** (`/toctoc?repondre=<interphone>`) et rejoint l'appel. Avec l'option **Répondre ouvre : LiveKit Meet**, il ouvre LiveKit Meet avec un jeton personnel déjà inclus. Toucher la notification fait la même chose.
 
 La notification est ensuite remplacée selon l'issue de l'appel :
 
@@ -58,7 +60,19 @@ La notification est ensuite remplacée selon l'issue de l'appel :
 
 Par défaut, tous les téléphones avec l'app HA connectée au compte de la personne sont prévenus. Le champ **Téléphones** permet de restreindre : si un ou plusieurs téléphones d'une personne y sont choisis, seuls ceux-là sonnent pour elle ; les personnes dont aucun téléphone n'est choisi gardent tous les leurs. Une personne doit être liée à un utilisateur HA (**Paramètres → Personnes**).
 
-Le jeton du lien est valable 10 minutes. Une notification ouverte après la fin de l'appel ne permet pas de le rejoindre.
+Le jeton du lien LiveKit Meet est valable 10 minutes. Une notification ouverte après la fin de l'appel ne permet pas de le rejoindre.
+
+## Fenêtre d'appel, panneau et carte
+
+L'intégration charge un module sur toutes les pages de HA (servi par HA sous `/toctoc_static/`, bibliothèque LiveKit comprise, sans CDN) :
+
+- **Fenêtre d'appel** : quand on sonne, une fenêtre apparaît en bas à droite de n'importe quelle page (plein écran en largeur sur téléphone) avec l'image, une sonnerie et les boutons **Répondre** et **Ignorer**. En communication : **Micro**, **Raccrocher**. Si quelqu'un d'autre a répondu : « Pris par X » et **Rejoindre**. Un appel sans réponse laisse « Appel manqué à HH:MM ».
+- **Panneau Interphone** (barre latérale, visible par tous les utilisateurs) : tous les interphones, leur état, l'image et le dernier appel. La case **Fenêtre d'appel et sonnerie sur cet appareil** désactive la fenêtre et la sonnerie sur ce navigateur seulement.
+- **Carte** `custom:toctoc-card` (« Interphone TocToc » dans le sélecteur de cartes), avec le capteur **État de l'appel** de l'interphone comme entité.
+
+Sans appel, l'image est celle de la caméra configurée (sinon une icône) ; pendant l'appel, c'est la vidéo LiveKit du pont.
+
+Limites : le micro n'est disponible qu'en HTTPS (sinon on écoute sans parler) ; le navigateur ne joue la sonnerie qu'après un premier clic sur la page ; **Raccrocher** quitte l'appel, qui se termine quand le dernier participant part.
 
 ## Entités et événements
 
@@ -75,7 +89,7 @@ Les automatisations (notifications, lumière…) peuvent utiliser l'entité **Ap
 
 ## Rejoindre un appel
 
-Pendant un appel, la notification permet de répondre directement. On peut aussi, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url`, `token` et `meet_url`. `meet_url` est un lien [LiveKit Meet](https://meet.livekit.io) prêt à ouvrir : il contient déjà l'URL et le jeton, il suffit de le copier dans le navigateur. LiveKit Meet est un site tiers qui reçoit le jeton. Le jeton est valable 10 minutes, pour cette salle uniquement, et porte l'identité de l'utilisateur HA (`ha-<id>`). Il faut rejoindre la salle avant la fin du délai de sonnerie ; sinon l'appel est classé « manqué » et la salle est fermée. Une commande WebSocket `toctoc/join` fournit la même chose à la future interface.
+Pendant un appel, la notification permet de répondre directement. On peut aussi, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url`, `token` et `meet_url`. `meet_url` est un lien [LiveKit Meet](https://meet.livekit.io) prêt à ouvrir : il contient déjà l'URL et le jeton, il suffit de le copier dans le navigateur. LiveKit Meet est un site tiers qui reçoit le jeton. Le jeton est valable 10 minutes, pour cette salle uniquement, et porte l'identité de l'utilisateur HA suivie d'un suffixe par appareil (`ha-<id>-<suffixe>`), pour qu'une même personne puisse être connectée sur deux appareils. Il faut rejoindre la salle avant la fin du délai de sonnerie ; sinon l'appel est classé « manqué » et la salle est fermée. L'interface utilise les commandes WebSocket `toctoc/join` (jeton) et `toctoc/subscribe` (état des interphones en direct).
 
 Les comptes système ou désactivés n'obtiennent pas de jeton. Le secret API LiveKit reste dans HA.
 

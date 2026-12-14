@@ -61,12 +61,16 @@
             "audio_stream": "Flux audio (micro dehors)",
             "talk_stream": "Flux de parole (haut-parleur dehors)",
             "notify_persons": "Personnes à prévenir",
-            "notify_devices": "Téléphones"
+            "notify_devices": "Téléphones",
+            "answer_with": "Le bouton Répondre ouvre",
+            "ring_when_silent": "Sonner même en mode silencieux"
           },
           "data_description": {
             "go2rtc_url": "Par exemple http://192.168.1.202:5000 pour le go2rtc de Frigate. Laisser vide pour un interphone sans pont.",
-            "notify_persons": "Reçoivent une notification d'alarme avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
-            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont."
+            "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
+            "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
+            "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android)."
           }
         },
         "reconfigure": {
@@ -81,11 +85,15 @@
             "audio_stream": "Flux audio (micro dehors)",
             "talk_stream": "Flux de parole (haut-parleur dehors)",
             "notify_persons": "Personnes à prévenir",
-            "notify_devices": "Téléphones"
+            "notify_devices": "Téléphones",
+            "answer_with": "Le bouton Répondre ouvre",
+            "ring_when_silent": "Sonner même en mode silencieux"
           },
           "data_description": {
-            "notify_persons": "Reçoivent une notification d'alarme avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
-            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont."
+            "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
+            "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
+            "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android)."
           }
         }
       },
@@ -124,8 +132,12 @@
       }
     },
     "button": {
-      "ring": { "name": "Sonner" },
-      "hang_up": { "name": "Raccrocher" }
+      "ring": {
+        "name": "Sonner"
+      },
+      "hang_up": {
+        "name": "Raccrocher"
+      }
     }
   },
   "services": {
@@ -137,6 +149,14 @@
           "name": "Interphone",
           "description": "Capteur « État de l'appel » de l'interphone."
         }
+      }
+    }
+  },
+  "selector": {
+    "answer_with": {
+      "options": {
+        "ha": "La fenêtre d'appel de Home Assistant",
+        "meet": "LiveKit Meet"
       }
     }
   }

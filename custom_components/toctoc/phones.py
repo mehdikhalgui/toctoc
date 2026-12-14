@@ -20,7 +20,8 @@ _LOGGER = logging.getLogger(__name__)
 MOBILE_APP = "mobile_app"
 NOTIFY = "notify"
 CLEAR = "clear_notification"
-RING_CHANNEL = "alarm_stream"
+LOUD_CHANNEL = "alarm_stream"
+RING_CHANNEL = "Interphone"
 INFO_CHANNEL = "TocToc"
 
 
@@ -43,6 +44,7 @@ class Phones:
         persons: list[str],
         devices: list[str],
         camera: str | None,
+        ring_when_silent: bool = False,
     ) -> None:
         self.hass = hass
         self.tag = f"toctoc-{intercom_id}"
@@ -50,6 +52,8 @@ class Phones:
         self.persons = persons
         self.devices = set(devices)
         self.camera = camera
+        # alarm_stream plays on the alarm volume, ignoring silent and Do Not Disturb.
+        self.ring_channel = LOUD_CHANNEL if ring_when_silent else RING_CHANNEL
 
     async def recipients(self) -> list[tuple[User, list[str]]]:
         """Users of the chosen people with the notify services of their phones."""
@@ -103,7 +107,7 @@ class Phones:
         for user, services in await self.recipients():
             url = join_url(user)
             data: dict[str, Any] = {
-                "channel": RING_CHANNEL,
+                "channel": self.ring_channel,
                 "priority": "high",
                 "ttl": 0,
                 "importance": "high",

@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
+import secrets
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,6 +22,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -30,14 +32,18 @@ from homeassistant.util import dt as dt_util, slugify
 
 from .bridge import BridgeClient, BridgeError
 from .const import (
+    ANSWER_MEET,
+    ANSWER_QUERY,
     BRIDGE_IDENTITY,
     BRIDGE_TOKEN_TTL,
+    CONF_ANSWER_WITH,
     CONF_AUDIO_STREAM,
     CONF_CAMERA_ENTITY,
     CONF_GO2RTC_URL,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
     CONF_RING_TIMEOUT,
+    CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
     CONF_VIDEO_STREAM,
@@ -49,11 +55,13 @@ from .const import (
     EVENT_STARTED,
     LIVEKIT_MEET_URL,
     MAX_CALL_DURATION,
+    PANEL_URL_PATH,
     PARTICIPANT_TOKEN_TTL,
     POLL_INTERVAL,
     RESULT_CANCELLED,
     RESULT_ENDED,
     RESULT_MISSED,
+    SIGNAL_UPDATE,
     STATE_IDLE,
     STATE_IN_CALL,
     STATE_RINGING,
@@ -66,6 +74,11 @@ _LOGGER = logging.getLogger(__name__)
 # Entities whose state is the timestamp of the last press: any new value is a press.
 TIMESTAMP_DOMAINS = {"event", "button", "input_button"}
 USER_IDENTITY_PREFIX = "ha-"
+
+
+def user_id_of(identity: str) -> str:
+    """HA user id of a participant identity `ha-<user id>-<device>`."""
+    return identity.removeprefix(USER_IDENTITY_PREFIX).split("-")[0]
 
 
 @dataclass
@@ -116,6 +129,7 @@ class Intercom:
                 self.config[CONF_NOTIFY_PERSONS],
                 self.config.get(CONF_NOTIFY_DEVICES, []),
                 self.config.get(CONF_CAMERA_ENTITY),
+                self.config.get(CONF_RING_WHEN_SILENT, False),
             )
             if self.config.get(CONF_NOTIFY_PERSONS)
             else None
@@ -152,9 +166,26 @@ class Intercom:
     def _notify(self, event_type: str | None = None, data: dict[str, Any] | None = None) -> None:
         for listener in list(self._update_listeners):
             listener()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE)
         if event_type:
             for event_listener in list(self._event_listeners):
                 event_listener(event_type, data or {})
+
+    @callback
+    def info(self) -> dict[str, Any]:
+        """State shown by the call window, the card and the panel."""
+        call = self.call
+        return {
+            "id": self.id,
+            "name": self.name,
+            "state": self.state,
+            "camera": self.config.get(CONF_CAMERA_ENTITY),
+            "room": call.room if call else None,
+            "started": call.started.isoformat() if call else None,
+            "answered_by": call.answered_by if call else None,
+            "participants": list(call.participants) if call else [],
+            "last_call": self.last_call,
+        }
 
     @callback
     def async_start(self) -> None:
@@ -197,7 +228,7 @@ class Intercom:
             phones = self.phones
 
             async def ring_phones() -> None:
-                call.phones = await phones.ring(lambda user: self._meet_url(call, user))
+                call.phones = await phones.ring(lambda user: self._answer_url(call, user))
 
             self._update_phones(call, ring_phones)
         if self.bridge:
@@ -272,7 +303,7 @@ class Intercom:
             if self.phones:
                 phones, by = self.phones, call.answered_by
                 identity = others[0].get("identity", "")
-                user_id = identity.removeprefix(USER_IDENTITY_PREFIX)
+                user_id = user_id_of(identity)
                 self._update_phones(
                     call, lambda: phones.answered(call.phones, user_id, by)
                 )
@@ -335,9 +366,15 @@ class Intercom:
         }
 
     def _token(self, call: Call, user: User) -> str:
-        return self.livekit.token(
-            f"{USER_IDENTITY_PREFIX}{user.id}", call.room, PARTICIPANT_TOKEN_TTL, user.name
-        )
+        # One identity per device, so a user can be in the call from two devices.
+        identity = f"{USER_IDENTITY_PREFIX}{user.id}-{secrets.token_hex(3)}"
+        return self.livekit.token(identity, call.room, PARTICIPANT_TOKEN_TTL, user.name)
+
+    def _answer_url(self, call: Call, user: User) -> str:
+        """Link of the Répondre button: the HA call window or LiveKit Meet."""
+        if self.config.get(CONF_ANSWER_WITH) == ANSWER_MEET:
+            return self._meet_url(call, user)
+        return f"/{PANEL_URL_PATH}?" + urlencode({ANSWER_QUERY: self.id})
 
     def _meet_url(self, call: Call, user: User, token: str | None = None) -> str:
         """LiveKit Meet link already holding the user's token."""

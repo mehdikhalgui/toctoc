@@ -158,12 +158,50 @@ async def test_join_over_websocket(
     result = response["result"]
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert result["url"] == SERVER["livekit_url"]
-    assert claims["sub"] == f"ha-{hass_admin_user.id}"
+    assert claims["sub"].startswith(f"ha-{hass_admin_user.id}-")
     assert claims["video"]["room"] == result["room"]
     assert claims["video"]["roomJoin"] is True
 
     await client.send_json_auto_id({"type": "toctoc/join", "intercom_id": "inconnu"})
     assert (await client.receive_json())["error"]["code"] == "not_found"
+
+
+async def test_subscribe_follows_calls_for_non_admin(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json_auto_id({"type": "toctoc/subscribe"})
+    assert (await client.receive_json())["success"]
+
+    async def intercoms() -> list[dict]:
+        return (await client.receive_json())["event"]["intercoms"]
+
+    [porte] = await intercoms()
+    assert porte["id"] == "porte"
+    assert porte["name"] == "Porte"
+    assert porte["state"] == "idle"
+    assert porte["room"] is None
+
+    await ring(hass)
+    [porte] = await intercoms()
+    assert porte["state"] == "ringing"
+    assert porte["room"].startswith("toctoc-porte-")
+
+    livekit["list_participants"].return_value = [{"identity": "ha-abc-1a2b3c", "name": "Mehdi"}]
+    await advance(hass, freezer, 3)
+    [porte] = await intercoms()
+    assert porte["state"] == "in_call"
+    assert porte["answered_by"] == "Mehdi"
+    assert porte["participants"] == ["Mehdi"]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await intercoms() == []
 
 
 async def test_join_service_returns_token_for_calling_user(
@@ -180,7 +218,7 @@ async def test_join_service_returns_token_for_calling_user(
         context=Context(user_id=hass_read_only_user.id),
     )
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
-    assert claims["sub"] == f"ha-{hass_read_only_user.id}"
+    assert claims["sub"].startswith(f"ha-{hass_read_only_user.id}-")
     meet = urlsplit(result["meet_url"])
     assert f"{meet.scheme}://{meet.netloc}{meet.path}" == "https://meet.livekit.io/custom"
     assert parse_qs(meet.query) == {

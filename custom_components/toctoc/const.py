@@ -20,6 +20,10 @@ CONF_AUDIO_STREAM: Final = "audio_stream"
 CONF_TALK_STREAM: Final = "talk_stream"
 CONF_NOTIFY_PERSONS: Final = "notify_persons"
 CONF_NOTIFY_DEVICES: Final = "notify_devices"
+CONF_ANSWER_WITH: Final = "answer_with"
+ANSWER_HA: Final = "ha"
+ANSWER_MEET: Final = "meet"
+CONF_RING_WHEN_SILENT: Final = "ring_when_silent"
 
 DEFAULT_RING_TIMEOUT: Final = 30
 MAX_CALL_DURATION: Final = 2 * 3600
@@ -29,6 +33,11 @@ BRIDGE_IDENTITY: Final = "toctoc-pont"
 BRIDGE_TOKEN_TTL: Final = 3600
 PARTICIPANT_TOKEN_TTL: Final = 600
 LIVEKIT_MEET_URL: Final = "https://meet.livekit.io/custom"
+
+PANEL_URL_PATH: Final = "toctoc"
+ANSWER_QUERY: Final = "repondre"
+STATIC_URL: Final = "/toctoc_static"
+SIGNAL_UPDATE: Final = "toctoc_update"
 
 STATE_IDLE: Final = "idle"
 STATE_RINGING: Final = "ringing"

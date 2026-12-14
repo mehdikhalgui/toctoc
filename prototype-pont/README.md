@@ -1,0 +1,118 @@
+# Prototype du pont sonnette–LiveKit
+
+Ce programme expérimental tourne sur le PC pendant les essais. Il rejoint une salle LiveKit comme participant et relie :
+
+- la vidéo de `sonnette_sub` et l'audio de `sonnette` dans Frigate/go2rtc vers la salle ;
+- les pistes audio des participants, mélangées par le programme, vers le canal de parole de `sonnette_brut`.
+
+Il ne modifie pas la configuration de Frigate ni celle de Home Assistant. Il n'est pas encore destiné à fonctionner en permanence : latence, qualité, écho, reconnexion et compatibilité avec d'autres équipements restent à valider. Pendant son exécution, le canal de parole de la sonnette peut être occupé ; arrêter le programme pour le libérer.
+
+> **Tests manuels confirmés les 13 et 14 décembre 2026 :** deux participants, dont un téléphone en 5G, voient la sonnette et communiquent avec la personne dehors. Les deux voix simultanées sont entendues à la sonnette ; le départ puis le retour d'un participant fonctionne. Le délai audio est estimé à environ 0,5 seconde, sans mesure instrumentée. Le niveau d'écho n'a pas été précisé.
+
+## Comment fonctionne le script ?
+
+LiveKit relaie les pistes audio/vidéo entre les membres d'une **salle** ; il ne réalise pas lui-même le mixage nécessaire au haut-parleur de la sonnette. Le script `pont.py` est un participant technique, identifié ici par `pont`, qui fait ce travail.
+
+1. Il demande un jeton temporaire, sans l'afficher ni l'enregistrer, puis rejoint la salle autorisée par ce jeton.
+2. Il négocie deux connexions WebRTC avec le go2rtc de Frigate, en passant par son interface de signalisation `live/webrtc/api/ws` : une pour la vidéo, une pour l'audio. Le programme ne se connecte pas directement à la caméra.
+3. Il décode la vidéo, la réduit à une largeur maximale de 640 pixels, puis la publie dans LiveKit. Il convertit le son de la sonnette en audio mono à 48 kHz et le publie séparément.
+4. Il reçoit les pistes audio des autres participants et additionne leurs échantillons par blocs de 20 ms. Il limite les valeurs pour éviter un débordement numérique ; des voix très fortes peuvent néanmoins saturer.
+5. Il envoie ce mélange par une troisième connexion WebRTC vers le canal de parole de `sonnette_brut`. go2rtc assure ensuite la liaison avec le haut-parleur de la sonnette.
+6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit. Il ne supprime pas le serveur ni sa configuration.
+
+```text
+Sonnette -> Frigate/go2rtc -> pont sur le PC -> LiveKit -> participants
+Sonnette <- Frigate/go2rtc <- mélange des voix sur le PC <- LiveKit <- participants
+```
+
+Le micro et la webcam du PC ne sont pas utilisés par le script. S'ils sont activés dans LiveKit Meet, c'est le navigateur qui les publie comme un autre participant. Pour le futur interphone, seule la sonnette partagera sa vidéo par défaut.
+
+### Paramètres disponibles
+
+| Option | Valeur par défaut | Utilité |
+|---|---|---|
+| `--frigate-url` | `http://192.168.1.202:5000` | Adresse locale de Frigate |
+| `--video-stream` | `sonnette_sub` | Flux go2rtc utilisé pour l'image |
+| `--audio-stream` | `sonnette` | Flux utilisé pour écouter dehors |
+| `--talk-stream` | `sonnette_brut` | Flux possédant le canal vers le haut-parleur |
+| `--livekit-url` | `wss://livekit.okyto.fr` | Adresse de signalisation LiveKit |
+| `--probe` | désactivé | Vérification de réception uniquement, sans jeton LiveKit ni canal de parole |
+
+Le nom de la salle n'est pas un argument du script : il est contenu dans le jeton. L'URL LiveKit sert à établir la connexion ; les adresses utilisées ensuite pour les médias sont annoncées par le serveur. Utiliser une URL locale ne garantit donc pas que les médias contourneront le VPS.
+
+## Préparation
+
+Sur le PC Windows, dans PowerShell :
+
+```powershell
+cd C:\Users\Mehdi\Desktop\workspace\ha\toctoc\prototype-pont
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+Le PC doit être allumé et avoir accès à Frigate sur le réseau local et à LiveKit. Les adresses et noms des flux correspondent à l'installation actuelle ; `.\.venv\Scripts\python.exe .\pont.py --help` indique comment les modifier.
+
+Pour vérifier seulement la réception de la sonnette, sans envoyer de son au haut-parleur :
+
+```powershell
+.\.venv\Scripts\python.exe .\pont.py --probe
+```
+
+Le programme doit annoncer une première trame audio et une première trame vidéo. Des avertissements de décodage vidéo peuvent apparaître avant l'arrivée d'une image complète ; un délai dépassé est en revanche un échec.
+
+## Jetons temporaires
+
+Créer trois jetons distincts pour une même salle : un pour le pont et un pour chacun des deux appareils LiveKit Meet. Sur le Shell **Proxmox**, entrer dans le LXC LiveKit et exécuter :
+
+```bash
+pct enter 103
+set -a
+. /root/livekit-credentials.txt
+set +a
+export LIVEKIT_LEGACY_AUTH=1
+export LIVEKIT_URL=wss://livekit.okyto.fr
+/usr/local/bin/lk token create --join --room test-pont --identity pont --valid-for 1h
+/usr/local/bin/lk token create --join --room test-pont --identity participant1 --valid-for 1h
+/usr/local/bin/lk token create --join --room test-pont --identity participant2 --valid-for 1h
+exit
+```
+
+Chaque commande affiche un jeton : copier chacun dans un endroit privé et utiliser celui correspondant à l'identité indiquée. Ne pas partager les jetons ni les identifiants API. Ils expirent après une heure ; en générer de nouveaux si nécessaire.
+
+| Utilisation | Identité du jeton | Salle |
+|---|---|---|
+| Script sur le PC | `pont` | `test-pont` |
+| Premier navigateur ou téléphone | `participant1` | `test-pont` |
+| Second navigateur ou téléphone | `participant2` | `test-pont` |
+
+Ne pas réutiliser le jeton du pont dans Meet : deux connexions avec la même identité dans une salle peuvent se remplacer. Les trois jetons doivent autoriser la même salle ; un jeton pour `test` ne rejoint pas `test-pont`.
+
+## Lancer le test
+
+1. Dans PowerShell sur le PC, dans ce dossier :
+
+   ```powershell
+   .\.venv\Scripts\python.exe .\pont.py
+   ```
+
+2. À l'invite, coller le jeton **pont** et appuyer sur Entrée. La saisie est masquée. Garder la fenêtre ouverte : `Pont actif` indique que les connexions ont été établies, pas que le son est déjà vérifié.
+3. Sur deux appareils, ouvrir [LiveKit Meet](https://meet.livekit.io), choisir **Custom**, saisir `wss://livekit.okyto.fr`, puis utiliser un jeton participant différent par appareil. Pour tester l'extérieur, désactiver le Wi-Fi de l'un des téléphones et utiliser la 4G/5G. LiveKit Meet est un site tiers qui reçoit le jeton saisi.
+4. Avec une personne près de la sonnette, vérifier la vidéo et la voix depuis l'extérieur vers les deux participants, puis la voix de chaque participant vers le haut-parleur. Tester aussi les deux participants qui parlent en même temps et le départ puis le retour de l'un d'eux. Utiliser des casques pour limiter l'écho et mesurer la latence.
+5. Arrêter le programme avec **Ctrl+C**. Vérifier ensuite que les fonctions habituelles de la sonnette sont revenues.
+
+Si une étape échoue, noter laquelle et les messages affichés, sans copier de jeton ou de clé. Le test de réception, le succès de la connexion ou celui d'un seul appareil ne valident pas à eux seuls le mixage ni le son réellement émis à la sonnette.
+
+## Si le pont semble absent
+
+1. Vérifier les jetons : expiration, salle commune et identités distinctes comme dans le tableau ci-dessus.
+2. Chercher `Connecté à la salle LiveKit`, les messages de publication audio/vidéo et `Pont actif` dans le terminal.
+3. Un warning `Failed to send STUN ping` mentionnant VirtualBox décrit l'échec d'un chemin réseau candidat. Il ne prouve pas à lui seul que toute la connexion échoue : un autre chemin peut fonctionner. Ne pas désactiver une interface ni modifier le pare-feu sur ce seul indice.
+4. Au besoin, consulter les événements du serveur depuis le Shell Proxmox :
+
+   ```bash
+   pct exec 103 -- journalctl -u livekit --since "5 minutes ago" -n 80 --no-pager
+   ```
+
+   Un événement `participant active` pour `pont` confirme son arrivée ; `mediaTrack published` confirme la publication d'une piste, pas le son réellement entendu. `CLIENT_REQUEST_LEAVE` indique un départ demandé côté client, qui peut notamment correspondre à un Ctrl+C.
+
+Retirer les jetons, secrets et informations sensibles avant de partager un journal.

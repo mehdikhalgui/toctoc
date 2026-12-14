@@ -1,0 +1,133 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Serveur LiveKit",
+        "description": "Serveur de conférence utilisé par les interphones. La clé et le secret API se trouvent dans les identifiants générés à l'installation de LiveKit.",
+        "data": {
+          "livekit_url": "URL LiveKit",
+          "api_key": "Clé API",
+          "api_secret": "Secret API",
+          "bridge_url": "URL du service pont",
+          "bridge_secret": "Secret partagé du pont"
+        },
+        "data_description": {
+          "livekit_url": "Adresse joignable par les téléphones, par exemple wss://livekit.example.com.",
+          "bridge_url": "Facultatif. Adresse du service qui relie la sonnette à l'appel, par exemple http://192.168.1.10:8790.",
+          "bridge_secret": "Obligatoire si un pont est configuré ; le même secret doit être donné au pont."
+        }
+      },
+      "reconfigure": {
+        "title": "Serveur LiveKit",
+        "data": {
+          "livekit_url": "URL LiveKit",
+          "api_key": "Clé API",
+          "api_secret": "Secret API",
+          "bridge_url": "URL du service pont",
+          "bridge_secret": "Secret partagé du pont"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de joindre le serveur LiveKit.",
+      "invalid_auth": "Clé ou secret API refusé par LiveKit.",
+      "invalid_url": "L'URL doit commencer par wss:// ou ws://.",
+      "bridge_secret_required": "Un secret est obligatoire quand un pont est configuré."
+    },
+    "abort": {
+      "already_configured": "Ce serveur LiveKit est déjà configuré.",
+      "reconfigure_successful": "Configuration mise à jour.",
+      "wrong_server": "Pour changer de serveur LiveKit, ajoutez une nouvelle entrée."
+    }
+  },
+  "config_subentries": {
+    "intercom": {
+      "entry_type": "Interphone",
+      "initiate_flow": {
+        "user": "Ajouter un interphone",
+        "reconfigure": "Modifier l'interphone"
+      },
+      "step": {
+        "user": {
+          "title": "Interphone",
+          "description": "Le déclencheur peut être n'importe quelle entité : visiteur de la sonnette, bouton, entité événement… Les flux go2rtc sont nécessaires pour que la sonnette rejoigne l'appel.",
+          "data": {
+            "name": "Nom",
+            "trigger_entity": "Déclencheur",
+            "camera_entity": "Caméra",
+            "ring_timeout": "Délai avant appel manqué",
+            "go2rtc_url": "URL go2rtc / Frigate",
+            "video_stream": "Flux vidéo",
+            "audio_stream": "Flux audio (micro dehors)",
+            "talk_stream": "Flux de parole (haut-parleur dehors)"
+          },
+          "data_description": {
+            "go2rtc_url": "Par exemple http://192.168.1.202:5000 pour le go2rtc de Frigate. Laisser vide pour un interphone sans pont."
+          }
+        },
+        "reconfigure": {
+          "title": "Interphone",
+          "data": {
+            "name": "Nom",
+            "trigger_entity": "Déclencheur",
+            "camera_entity": "Caméra",
+            "ring_timeout": "Délai avant appel manqué",
+            "go2rtc_url": "URL go2rtc / Frigate",
+            "video_stream": "Flux vidéo",
+            "audio_stream": "Flux audio (micro dehors)",
+            "talk_stream": "Flux de parole (haut-parleur dehors)"
+          }
+        }
+      },
+      "error": {
+        "stream_required": "Obligatoire quand une URL go2rtc est indiquée."
+      },
+      "abort": {
+        "reconfigure_successful": "Interphone mis à jour."
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "call_state": {
+        "name": "État de l'appel",
+        "state": {
+          "idle": "Inactif",
+          "ringing": "Sonne",
+          "in_call": "En cours"
+        }
+      }
+    },
+    "event": {
+      "call": {
+        "name": "Appel",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "appel_demarre": "Appel démarré",
+              "appel_repondu": "Appel répondu",
+              "appel_termine": "Appel terminé",
+              "appel_manque": "Appel manqué"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "ring": { "name": "Sonner" },
+      "hang_up": { "name": "Raccrocher" }
+    }
+  },
+  "services": {
+    "join": {
+      "name": "Rejoindre l'appel",
+      "description": "Renvoie l'adresse LiveKit et un jeton temporaire permettant à l'utilisateur courant de rejoindre l'appel en cours.",
+      "fields": {
+        "entity_id": {
+          "name": "Interphone",
+          "description": "Capteur « État de l'appel » de l'interphone."
+        }
+      }
+    }
+  }
+}

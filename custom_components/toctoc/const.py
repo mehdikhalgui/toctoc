@@ -1,0 +1,43 @@
+"""Constants for the TocToc intercom integration."""
+
+from typing import Final
+
+DOMAIN: Final = "toctoc"
+
+CONF_LIVEKIT_URL: Final = "livekit_url"
+CONF_API_KEY: Final = "api_key"
+CONF_API_SECRET: Final = "api_secret"
+CONF_BRIDGE_URL: Final = "bridge_url"
+CONF_BRIDGE_SECRET: Final = "bridge_secret"
+
+SUBENTRY_INTERCOM: Final = "intercom"
+CONF_TRIGGER_ENTITY: Final = "trigger_entity"
+CONF_CAMERA_ENTITY: Final = "camera_entity"
+CONF_RING_TIMEOUT: Final = "ring_timeout"
+CONF_GO2RTC_URL: Final = "go2rtc_url"
+CONF_VIDEO_STREAM: Final = "video_stream"
+CONF_AUDIO_STREAM: Final = "audio_stream"
+CONF_TALK_STREAM: Final = "talk_stream"
+
+DEFAULT_RING_TIMEOUT: Final = 30
+MAX_CALL_DURATION: Final = 2 * 3600
+POLL_INTERVAL: Final = 2
+
+BRIDGE_IDENTITY: Final = "toctoc-pont"
+BRIDGE_TOKEN_TTL: Final = 3600
+PARTICIPANT_TOKEN_TTL: Final = 600
+
+STATE_IDLE: Final = "idle"
+STATE_RINGING: Final = "ringing"
+STATE_IN_CALL: Final = "in_call"
+CALL_STATES: Final = [STATE_IDLE, STATE_RINGING, STATE_IN_CALL]
+
+EVENT_STARTED: Final = "appel_demarre"
+EVENT_ANSWERED: Final = "appel_repondu"
+EVENT_ENDED: Final = "appel_termine"
+EVENT_MISSED: Final = "appel_manque"
+EVENT_TYPES: Final = [EVENT_STARTED, EVENT_ANSWERED, EVENT_ENDED, EVENT_MISSED]
+
+RESULT_ENDED: Final = "termine"
+RESULT_MISSED: Final = "manque"
+RESULT_CANCELLED: Final = "annule"

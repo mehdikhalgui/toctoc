@@ -116,3 +116,28 @@ Si une étape échoue, noter laquelle et les messages affichés, sans copier de 
    Un événement `participant active` pour `pont` confirme son arrivée ; `mediaTrack published` confirme la publication d'une piste, pas le son réellement entendu. `CLIENT_REQUEST_LEAVE` indique un départ demandé côté client, qui peut notamment correspondre à un Ctrl+C.
 
 Retirer les jetons, secrets et informations sensibles avant de partager un journal.
+
+## Mode service pour l'intégration TocToc
+
+Avec `--serve`, le pont n'utilise plus de jeton saisi : il attend les appels envoyés par l'intégration Home Assistant ([README](../README.md)) et rejoint chaque salle avec un jeton créé par HA.
+
+```powershell
+$env:TOCTOC_PONT_SECRET = "<secret partagé avec HA>"
+.\.venv\Scripts\python.exe .\pont.py --serve
+```
+
+Sans la variable, le secret est demandé à l'invite. Choisir un secret long et aléatoire, et saisir le même dans la configuration TocToc (URL `http://<IP du PC>:8790`). Le port se change avec `--port`.
+
+HA doit pouvoir joindre le PC : autoriser le port 8790 en entrée dans le pare-feu Windows (PowerShell administrateur), sur le réseau privé uniquement :
+
+```powershell
+New-NetFirewallRule -DisplayName "TocToc pont" -Direction Inbound -Protocol TCP -LocalPort 8790 -Profile Private -Action Allow
+```
+
+| Requête (avec `Authorization: Bearer <secret>`) | Effet |
+|---|---|
+| `POST /appels` | Rejoint la salle indiquée et relie la sonnette. Un nouvel appel sur le même canal de parole remplace le précédent |
+| `DELETE /appels/{salle}` | Quitte la salle et libère le canal de parole |
+| `GET /sante` | Liste les appels en cours |
+
+Les flux go2rtc sont envoyés par HA pour chaque appel ; les options `--frigate-url` et `--*-stream` ne servent qu'au mode manuel.

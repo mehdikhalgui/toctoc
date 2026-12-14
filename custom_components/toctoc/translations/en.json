@@ -1,0 +1,133 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "LiveKit server",
+        "description": "Conference server used by the intercoms. The API key and secret are in the credentials generated when LiveKit was installed.",
+        "data": {
+          "livekit_url": "LiveKit URL",
+          "api_key": "API key",
+          "api_secret": "API secret",
+          "bridge_url": "Bridge service URL",
+          "bridge_secret": "Bridge shared secret"
+        },
+        "data_description": {
+          "livekit_url": "Address reachable by phones, for example wss://livekit.example.com.",
+          "bridge_url": "Optional. Address of the service connecting the doorbell to calls, for example http://192.168.1.10:8790.",
+          "bridge_secret": "Required when a bridge is configured; give the same secret to the bridge."
+        }
+      },
+      "reconfigure": {
+        "title": "LiveKit server",
+        "data": {
+          "livekit_url": "LiveKit URL",
+          "api_key": "API key",
+          "api_secret": "API secret",
+          "bridge_url": "Bridge service URL",
+          "bridge_secret": "Bridge shared secret"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the LiveKit server.",
+      "invalid_auth": "LiveKit rejected the API key or secret.",
+      "invalid_url": "The URL must start with wss:// or ws://.",
+      "bridge_secret_required": "A secret is required when a bridge is configured."
+    },
+    "abort": {
+      "already_configured": "This LiveKit server is already configured.",
+      "reconfigure_successful": "Configuration updated.",
+      "wrong_server": "To use another LiveKit server, add a new entry."
+    }
+  },
+  "config_subentries": {
+    "intercom": {
+      "entry_type": "Intercom",
+      "initiate_flow": {
+        "user": "Add intercom",
+        "reconfigure": "Reconfigure intercom"
+      },
+      "step": {
+        "user": {
+          "title": "Intercom",
+          "description": "The trigger can be any entity: doorbell visitor, button, event entity… go2rtc streams are needed for the doorbell to join calls.",
+          "data": {
+            "name": "Name",
+            "trigger_entity": "Trigger",
+            "camera_entity": "Camera",
+            "ring_timeout": "Delay before missed call",
+            "go2rtc_url": "go2rtc / Frigate URL",
+            "video_stream": "Video stream",
+            "audio_stream": "Audio stream (outdoor microphone)",
+            "talk_stream": "Talk stream (outdoor speaker)"
+          },
+          "data_description": {
+            "go2rtc_url": "For example http://192.168.1.202:5000 for Frigate's go2rtc. Leave empty for an intercom without bridge."
+          }
+        },
+        "reconfigure": {
+          "title": "Intercom",
+          "data": {
+            "name": "Name",
+            "trigger_entity": "Trigger",
+            "camera_entity": "Camera",
+            "ring_timeout": "Delay before missed call",
+            "go2rtc_url": "go2rtc / Frigate URL",
+            "video_stream": "Video stream",
+            "audio_stream": "Audio stream (outdoor microphone)",
+            "talk_stream": "Talk stream (outdoor speaker)"
+          }
+        }
+      },
+      "error": {
+        "stream_required": "Required when a go2rtc URL is set."
+      },
+      "abort": {
+        "reconfigure_successful": "Intercom updated."
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "call_state": {
+        "name": "Call state",
+        "state": {
+          "idle": "Idle",
+          "ringing": "Ringing",
+          "in_call": "In call"
+        }
+      }
+    },
+    "event": {
+      "call": {
+        "name": "Call",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "appel_demarre": "Call started",
+              "appel_repondu": "Call answered",
+              "appel_termine": "Call ended",
+              "appel_manque": "Call missed"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "ring": { "name": "Ring" },
+      "hang_up": { "name": "Hang up" }
+    }
+  },
+  "services": {
+    "join": {
+      "name": "Join call",
+      "description": "Returns the LiveKit address and a temporary token letting the current user join the active call.",
+      "fields": {
+        "entity_id": {
+          "name": "Intercom",
+          "description": "Call state sensor of the intercom."
+        }
+      }
+    }
+  }
+}

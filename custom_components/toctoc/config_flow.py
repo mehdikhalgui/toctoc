@@ -1,0 +1,210 @@
+"""Config flow: LiveKit server, then one subentry per intercom."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    ConfigSubentryFlow,
+    SubentryFlowResult,
+)
+from homeassistant.const import CONF_NAME
+from homeassistant.core import callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
+
+from .const import (
+    CONF_API_KEY,
+    CONF_API_SECRET,
+    CONF_AUDIO_STREAM,
+    CONF_BRIDGE_SECRET,
+    CONF_BRIDGE_URL,
+    CONF_CAMERA_ENTITY,
+    CONF_GO2RTC_URL,
+    CONF_LIVEKIT_URL,
+    CONF_RING_TIMEOUT,
+    CONF_TALK_STREAM,
+    CONF_TRIGGER_ENTITY,
+    CONF_VIDEO_STREAM,
+    DEFAULT_RING_TIMEOUT,
+    DOMAIN,
+    SUBENTRY_INTERCOM,
+)
+from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError
+
+URL = TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
+PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
+
+def _server_schema(defaults: dict[str, Any]) -> vol.Schema:
+    def key(name: str, required: bool = True) -> vol.Marker:
+        marker = vol.Required if required else vol.Optional
+        if name in defaults:
+            return marker(name, description={"suggested_value": defaults[name]})
+        return marker(name)
+
+    return vol.Schema(
+        {
+            key(CONF_LIVEKIT_URL): URL,
+            key(CONF_API_KEY): TextSelector(),
+            key(CONF_API_SECRET): PASSWORD,
+            key(CONF_BRIDGE_URL, False): URL,
+            key(CONF_BRIDGE_SECRET, False): PASSWORD,
+        }
+    )
+
+
+class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Configure the LiveKit server used by the intercoms."""
+
+    VERSION = 1
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry: ConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Intercoms are added as subentries."""
+        return {SUBENTRY_INTERCOM: IntercomSubentryFlow}
+
+    async def _validate(self, user_input: dict[str, Any]) -> dict[str, str]:
+        url = user_input[CONF_LIVEKIT_URL].rstrip("/")
+        user_input[CONF_LIVEKIT_URL] = url
+        if not url.startswith(("wss://", "ws://")):
+            return {CONF_LIVEKIT_URL: "invalid_url"}
+        if user_input.get(CONF_BRIDGE_URL) and not user_input.get(CONF_BRIDGE_SECRET):
+            return {CONF_BRIDGE_SECRET: "bridge_secret_required"}
+        client = LiveKitClient(
+            async_get_clientsession(self.hass),
+            url,
+            user_input[CONF_API_KEY],
+            user_input[CONF_API_SECRET],
+        )
+        try:
+            await client.list_rooms()
+        except LiveKitAuthError:
+            return {"base": "invalid_auth"}
+        except LiveKitError:
+            return {"base": "cannot_connect"}
+        return {}
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the LiveKit server and optional bridge service."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = await self._validate(user_input)
+            if not errors:
+                await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(title="TocToc", data=user_input)
+        return self.async_show_form(
+            step_id="user", data_schema=_server_schema(user_input or {}), errors=errors
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the server settings."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = await self._validate(user_input)
+            if not errors:
+                await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
+                self._abort_if_unique_id_mismatch(reason="wrong_server")
+                return self.async_update_reload_and_abort(entry, data=user_input)
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_server_schema(user_input or dict(entry.data)),
+            errors=errors,
+        )
+
+
+def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
+    def key(name: str, required: bool = False, default: Any = None) -> vol.Marker:
+        marker = vol.Required if required else vol.Optional
+        if name in defaults:
+            return marker(name, description={"suggested_value": defaults[name]})
+        if default is not None:
+            return marker(name, default=default)
+        return marker(name)
+
+    return vol.Schema(
+        {
+            key(CONF_NAME, True): TextSelector(),
+            key(CONF_TRIGGER_ENTITY, True): EntitySelector(),
+            key(CONF_CAMERA_ENTITY): EntitySelector(EntitySelectorConfig(domain="camera")),
+            key(CONF_RING_TIMEOUT, True, DEFAULT_RING_TIMEOUT): NumberSelector(
+                NumberSelectorConfig(
+                    min=5, max=300, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
+                )
+            ),
+            key(CONF_GO2RTC_URL): URL,
+            key(CONF_VIDEO_STREAM): TextSelector(),
+            key(CONF_AUDIO_STREAM): TextSelector(),
+            key(CONF_TALK_STREAM): TextSelector(),
+        }
+    )
+
+
+def _validate_intercom(user_input: dict[str, Any]) -> dict[str, str]:
+    user_input[CONF_RING_TIMEOUT] = int(user_input[CONF_RING_TIMEOUT])
+    if user_input.get(CONF_GO2RTC_URL):
+        for stream in (CONF_VIDEO_STREAM, CONF_AUDIO_STREAM, CONF_TALK_STREAM):
+            if not user_input.get(stream):
+                return {stream: "stream_required"}
+    return {}
+
+
+class IntercomSubentryFlow(ConfigSubentryFlow):
+    """Add or change one intercom."""
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Describe a new intercom."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = _validate_intercom(user_input)
+            if not errors:
+                return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
+        return self.async_show_form(
+            step_id="user", data_schema=_intercom_schema(user_input or {}), errors=errors
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Change an existing intercom."""
+        subentry = self._get_reconfigure_subentry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            errors = _validate_intercom(user_input)
+            if not errors:
+                return self.async_update_and_abort(
+                    self._get_entry(),
+                    subentry,
+                    title=user_input[CONF_NAME],
+                    data=user_input,
+                )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_intercom_schema(user_input or dict(subentry.data)),
+            errors=errors,
+        )

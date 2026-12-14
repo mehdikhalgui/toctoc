@@ -1,0 +1,8 @@
+join:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          integration: toctoc
+          domain: sensor

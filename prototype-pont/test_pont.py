@@ -1,8 +1,10 @@
+import asyncio
 import unittest
 
 import numpy as np
+from aiohttp.test_utils import TestClient, TestServer
 
-from pont import MixerTrack, SAMPLES
+from pont import MixerTrack, SAMPLES, create_app
 
 
 class MixerTests(unittest.IsolatedAsyncioTestCase):
@@ -25,6 +27,73 @@ class MixerTests(unittest.IsolatedAsyncioTestCase):
 
         frame = await mixer.recv()
         self.assertTrue(np.all(frame.to_ndarray() == 0))
+
+
+def call(room, talk_stream="sonnette_brut"):
+    return {
+        "room": room,
+        "token": "jeton",
+        "livekit_url": "wss://livekit.example",
+        "go2rtc_url": "http://frigate:5000",
+        "video_stream": "sonnette_sub",
+        "audio_stream": "sonnette",
+        "talk_stream": talk_stream,
+    }
+
+
+class ServiceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.started = []
+        self.cancelled = []
+
+        async def fake_bridge(session, **kwargs):
+            self.started.append(kwargs)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled.append(kwargs["token"])
+                raise
+
+        self.client = TestClient(TestServer(create_app("secret", None, fake_bridge)))
+        await self.client.start_server()
+        self.auth = {"Authorization": "Bearer secret"}
+
+    async def asyncTearDown(self):
+        await self.client.close()
+
+    async def test_rejects_missing_or_wrong_secret(self):
+        for headers in ({}, {"Authorization": "Bearer autre"}):
+            resp = await self.client.post("/appels", json=call("a"), headers=headers)
+            self.assertEqual(resp.status, 401)
+        self.assertEqual(self.started, [])
+
+    async def test_rejects_incomplete_call(self):
+        payload = call("a")
+        del payload["talk_stream"]
+        resp = await self.client.post("/appels", json=payload, headers=self.auth)
+        self.assertEqual(resp.status, 400)
+
+    async def test_starts_then_stops_a_call(self):
+        resp = await self.client.post("/appels", json=call("salle-1"), headers=self.auth)
+        self.assertEqual(resp.status, 201)
+        await asyncio.sleep(0)
+        self.assertEqual(self.started[0]["frigate_url"], "http://frigate:5000")
+        resp = await self.client.get("/sante", headers=self.auth)
+        self.assertEqual((await resp.json())["appels"], ["salle-1"])
+
+        resp = await self.client.delete("/appels/salle-1", headers=self.auth)
+        self.assertEqual(resp.status, 204)
+        self.assertEqual(self.cancelled, ["jeton"])
+        resp = await self.client.delete("/appels/salle-1", headers=self.auth)
+        self.assertEqual(resp.status, 404)
+
+    async def test_new_call_on_same_speaker_replaces_previous(self):
+        await self.client.post("/appels", json=call("ancienne"), headers=self.auth)
+        await asyncio.sleep(0)
+        await self.client.post("/appels", json=call("nouvelle"), headers=self.auth)
+        resp = await self.client.get("/sante", headers=self.auth)
+        self.assertEqual((await resp.json())["appels"], ["nouvelle"])
+        self.assertEqual(len(self.cancelled), 1)
 
 
 if __name__ == "__main__":

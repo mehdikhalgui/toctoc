@@ -1,6 +1,8 @@
 import argparse
 import asyncio
+import hmac
 import logging
+import os
 import time
 from fractions import Fraction
 from getpass import getpass
@@ -8,6 +10,7 @@ from getpass import getpass
 import aiohttp
 import av
 import numpy as np
+from aiohttp import web
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 from aiortc.sdp import candidate_from_sdp
 from livekit import rtc
@@ -190,7 +193,8 @@ async def publish_camera_video(track, room):
         frame = await track.recv()
 
 
-async def run(args):
+async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
+                     audio_stream, talk_stream, probe=False):
     tasks = set()
     connections = []
     room = None
@@ -215,92 +219,206 @@ async def run(args):
             ready.set()
 
     def on_camera_track(track):
-        if args.probe:
+        if probe:
             supervise(probe_track(track))
         elif track.kind == "audio":
             supervise(publish_camera_audio(track, room), critical=True)
         elif track.kind == "video":
             supervise(publish_camera_video(track, room), critical=True)
 
+    try:
+        if not probe:
+            room = rtc.Room()
+
+            @room.on("track_subscribed")
+            def subscribed(track, publication, participant):
+                if track.kind == rtc.TrackKind.KIND_AUDIO:
+                    LOG.info("Micro reçu : %s", participant.identity)
+                    participant_tasks[publication.sid] = supervise(
+                        receive_participant(track, publication.sid, mixer)
+                    )
+
+            @room.on("track_unsubscribed")
+            def unsubscribed(track, publication, participant):
+                task = participant_tasks.pop(publication.sid, None)
+                if task:
+                    task.cancel()
+
+            @room.on("disconnected")
+            def disconnected(reason):
+                LOG.info("Déconnecté de LiveKit : %s", reason)
+                ready.set()
+
+            await room.connect(livekit_url, token)
+            LOG.info("Connecté à la salle LiveKit : %s", room.name)
+
+        pc, ws, reader = await connect_go2rtc(
+            session, frigate_url, video_stream,
+            on_track=on_camera_track, kinds=("video",)
+        )
+        connections.append((pc, ws, reader))
+        tasks.add(reader)
+        pc, ws, reader = await connect_go2rtc(
+            session, frigate_url, audio_stream,
+            on_track=on_camera_track, kinds=("audio",)
+        )
+        connections.append((pc, ws, reader))
+        tasks.add(reader)
+
+        if probe:
+            waiter = supervise(asyncio.wait_for(ready.wait(), timeout=20))
+        else:
+            pc, ws, reader = await connect_go2rtc(
+                session, frigate_url, talk_stream, outgoing=mixer
+            )
+            connections.append((pc, ws, reader))
+            tasks.add(reader)
+            LOG.info("Pont actif dans la salle %s", room.name)
+            waiter = supervise(ready.wait())
+
+        while True:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                tasks.remove(task)
+                if task.cancelled():
+                    continue
+                await task
+                if task is waiter:
+                    if probe:
+                        LOG.info("Test de réception réussi : audio et vidéo")
+                    else:
+                        raise ConnectionError("La connexion LiveKit a été interrompue")
+                    return
+                if task in critical_tasks:
+                    raise RuntimeError("Un flux du pont s'est arrêté")
+    finally:
+        for task in tasks:
+            task.cancel()
+        for pc, ws, _ in connections:
+            await ws.close()
+            await pc.close()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if room:
+            await room.disconnect()
+
+
+async def run(args):
+    token = None
+    if not args.probe:
+        token = getpass("Jeton LiveKit du pont (saisie masquée) : ").strip()
+        if not token:
+            raise ValueError("Le jeton LiveKit est obligatoire")
     async with aiohttp.ClientSession() as session:
+        await run_bridge(
+            session,
+            livekit_url=args.livekit_url,
+            token=token,
+            frigate_url=args.frigate_url,
+            video_stream=args.video_stream,
+            audio_stream=args.audio_stream,
+            talk_stream=args.talk_stream,
+            probe=args.probe,
+        )
+
+
+CALL_FIELDS = ("room", "token", "livekit_url", "go2rtc_url", "video_stream", "audio_stream", "talk_stream")
+
+
+def create_app(secret, session, bridge=run_bridge):
+    """Service HTTP piloté par l'intégration Home Assistant."""
+    calls = {}
+
+    @web.middleware
+    async def require_secret(request, handler):
+        expected = f"Bearer {secret}"
+        if not hmac.compare_digest(request.headers.get("Authorization", ""), expected):
+            raise web.HTTPUnauthorized()
+        return await handler(request)
+
+    async def stop_call(room):
+        entry = calls.pop(room, None)
+        if entry:
+            entry["task"].cancel()
+            await asyncio.gather(entry["task"], return_exceptions=True)
+        return entry is not None
+
+    def finished(room, task):
+        if calls.get(room, {}).get("task") is task:
+            calls.pop(room)
+        if task.cancelled():
+            LOG.info("Appel %s : pont arrêté", room)
+        elif task.exception():
+            LOG.info("Appel %s : pont terminé (%s)", room, task.exception())
+
+    async def start(request):
         try:
-            if not args.probe:
-                token = getpass("Jeton LiveKit du pont (saisie masquée) : ").strip()
-                if not token:
-                    raise ValueError("Le jeton LiveKit est obligatoire")
-                room = rtc.Room()
-
-                @room.on("track_subscribed")
-                def subscribed(track, publication, participant):
-                    if track.kind == rtc.TrackKind.KIND_AUDIO:
-                        LOG.info("Micro reçu : %s", participant.identity)
-                        participant_tasks[publication.sid] = supervise(
-                            receive_participant(track, publication.sid, mixer)
-                        )
-
-                @room.on("track_unsubscribed")
-                def unsubscribed(track, publication, participant):
-                    task = participant_tasks.pop(publication.sid, None)
-                    if task:
-                        task.cancel()
-
-                @room.on("disconnected")
-                def disconnected(reason):
-                    LOG.error("Déconnecté de LiveKit : %s", reason)
-                    ready.set()
-
-                await room.connect(args.livekit_url, token)
-                LOG.info("Connecté à la salle LiveKit : %s", room.name)
-
-            pc, ws, reader = await connect_go2rtc(
-                session, args.frigate_url, args.video_stream,
-                on_track=on_camera_track, kinds=("video",)
+            data = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="JSON invalide")
+        if not isinstance(data, dict) or not all(
+            isinstance(data.get(name), str) and data[name] for name in CALL_FIELDS
+        ):
+            raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(CALL_FIELDS)}")
+        room = data["room"]
+        if room in calls:
+            return web.json_response({"room": room, "status": "deja_actif"})
+        speaker = (data["go2rtc_url"], data["talk_stream"])
+        for other, entry in list(calls.items()):
+            if entry["speaker"] == speaker:
+                LOG.info("Canal de parole déjà utilisé par %s : ancien appel arrêté", other)
+                await stop_call(other)
+        task = asyncio.create_task(
+            bridge(
+                session,
+                livekit_url=data["livekit_url"],
+                token=data["token"],
+                frigate_url=data["go2rtc_url"],
+                video_stream=data["video_stream"],
+                audio_stream=data["audio_stream"],
+                talk_stream=data["talk_stream"],
             )
-            connections.append((pc, ws, reader))
-            tasks.add(reader)
-            pc, ws, reader = await connect_go2rtc(
-                session, args.frigate_url, args.audio_stream,
-                on_track=on_camera_track, kinds=("audio",)
-            )
-            connections.append((pc, ws, reader))
-            tasks.add(reader)
+        )
+        calls[room] = {"task": task, "speaker": speaker}
+        task.add_done_callback(lambda t: finished(room, t))
+        LOG.info("Appel %s : démarrage du pont", room)
+        return web.json_response({"room": room, "status": "demarre"}, status=201)
 
-            if args.probe:
-                waiter = supervise(asyncio.wait_for(ready.wait(), timeout=20))
-            else:
-                pc, ws, reader = await connect_go2rtc(
-                    session, args.frigate_url, args.talk_stream, outgoing=mixer
-                )
-                connections.append((pc, ws, reader))
-                tasks.add(reader)
-                LOG.info("Pont actif : Ctrl+C pour arrêter et libérer le canal de parole")
-                waiter = supervise(ready.wait())
+    async def stop(request):
+        if not await stop_call(request.match_info["room"]):
+            raise web.HTTPNotFound()
+        return web.Response(status=204)
 
-            while True:
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    tasks.remove(task)
-                    if task.cancelled():
-                        continue
-                    await task
-                    if task is waiter:
-                        if args.probe:
-                            LOG.info("Test de réception réussi : audio et vidéo")
-                        else:
-                            raise ConnectionError("La connexion LiveKit a été interrompue")
-                        return
-                    if task in critical_tasks:
-                        raise RuntimeError("Un flux du pont s'est arrêté")
+    async def health(request):
+        return web.json_response({"appels": sorted(calls)})
+
+    async def shutdown(app):
+        for room in list(calls):
+            await stop_call(room)
+
+    app = web.Application(middlewares=[require_secret])
+    app.router.add_post("/appels", start)
+    app.router.add_delete("/appels/{room}", stop)
+    app.router.add_get("/sante", health)
+    app.on_shutdown.append(shutdown)
+    return app
+
+
+async def serve(args):
+    secret = os.environ.get("TOCTOC_PONT_SECRET") or getpass(
+        "Secret partagé avec Home Assistant (saisie masquée) : "
+    ).strip()
+    if not secret:
+        raise ValueError("Le secret partagé est obligatoire")
+    async with aiohttp.ClientSession() as session:
+        runner = web.AppRunner(create_app(secret, session))
+        await runner.setup()
+        await web.TCPSite(runner, args.host, args.port).start()
+        LOG.info("Service pont à l'écoute sur %s:%s : Ctrl+C pour arrêter", args.host, args.port)
+        try:
+            await asyncio.Event().wait()
         finally:
-            for task in tasks:
-                task.cancel()
-            for pc, ws, _ in connections:
-                await ws.close()
-                await pc.close()
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            if room:
-                await room.disconnect()
+            await runner.cleanup()
 
 
 def main():
@@ -311,12 +429,15 @@ def main():
     parser.add_argument("--talk-stream", default="sonnette_brut")
     parser.add_argument("--livekit-url", default="wss://livekit.okyto.fr")
     parser.add_argument("--probe", action="store_true", help="tester uniquement la réception audio et vidéo")
+    parser.add_argument("--serve", action="store_true", help="attendre les appels envoyés par Home Assistant")
+    parser.add_argument("--host", default="0.0.0.0", help="adresse d'écoute du mode --serve")
+    parser.add_argument("--port", type=int, default=8790, help="port d'écoute du mode --serve")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("aioice").setLevel(logging.WARNING)
     logging.getLogger("livekit").setLevel(logging.WARNING)
     try:
-        asyncio.run(run(args))
+        asyncio.run(serve(args) if args.serve else run(args))
     except KeyboardInterrupt:
         LOG.info("Pont arrêté")
     except TimeoutError:

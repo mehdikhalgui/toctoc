@@ -20,6 +20,13 @@ SAMPLES = 960
 LOG = logging.getLogger("pont")
 
 
+class HideLibwebrtc(logging.Filter):
+    """Masque les messages internes de libwebrtc relayés par le logger livekit."""
+
+    def filter(self, record):
+        return not (isinstance(record.args, tuple) and record.args[:1] == ("libwebrtc",))
+
+
 class MixerTrack(MediaStreamTrack):
     kind = "audio"
 
@@ -432,10 +439,13 @@ def main():
     parser.add_argument("--serve", action="store_true", help="attendre les appels envoyés par Home Assistant")
     parser.add_argument("--host", default="0.0.0.0", help="adresse d'écoute du mode --serve")
     parser.add_argument("--port", type=int, default=8790, help="port d'écoute du mode --serve")
+    parser.add_argument("--logs-webrtc", action="store_true", help="afficher les messages internes de libwebrtc")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     logging.getLogger("aioice").setLevel(logging.WARNING)
     logging.getLogger("livekit").setLevel(logging.WARNING)
+    if not args.logs_webrtc:
+        logging.getLogger("livekit").addFilter(HideLibwebrtc())
     try:
         asyncio.run(serve(args) if args.serve else run(args))
     except KeyboardInterrupt:

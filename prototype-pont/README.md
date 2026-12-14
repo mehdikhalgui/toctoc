@@ -37,6 +37,7 @@ Le micro et la webcam du PC ne sont pas utilisés par le script. S'ils sont acti
 | `--talk-stream` | `sonnette_brut` | Flux possédant le canal vers le haut-parleur |
 | `--livekit-url` | `wss://livekit.okyto.fr` | Adresse de signalisation LiveKit |
 | `--probe` | désactivé | Vérification de réception uniquement, sans jeton LiveKit ni canal de parole |
+| `--logs-webrtc` | désactivé | Affiche les messages internes de libwebrtc (STUN, SDP, codecs), masqués par défaut car très nombreux et presque toujours bénins |
 
 Le nom de la salle n'est pas un argument du script : il est contenu dans le jeton. L'URL LiveKit sert à établir la connexion ; les adresses utilisées ensuite pour les médias sont annoncées par le serveur. Utiliser une URL locale ne garantit donc pas que les médias contourneront le VPS.
 
@@ -106,7 +107,7 @@ Si une étape échoue, noter laquelle et les messages affichés, sans copier de 
 
 1. Vérifier les jetons : expiration, salle commune et identités distinctes comme dans le tableau ci-dessus.
 2. Chercher `Connecté à la salle LiveKit`, les messages de publication audio/vidéo et `Pont actif` dans le terminal.
-3. Un warning `Failed to send STUN ping` mentionnant VirtualBox décrit l'échec d'un chemin réseau candidat. Il ne prouve pas à lui seul que toute la connexion échoue : un autre chemin peut fonctionner. Ne pas désactiver une interface ni modifier le pare-feu sur ce seul indice.
+3. Relancer avec `--logs-webrtc` pour voir les messages de libwebrtc. Un warning `Failed to send STUN ping` mentionnant VirtualBox décrit l'échec d'un chemin réseau candidat. Il ne prouve pas à lui seul que toute la connexion échoue : un autre chemin peut fonctionner. Ne pas désactiver une interface ni modifier le pare-feu sur ce seul indice.
 4. Au besoin, consulter les événements du serveur depuis le Shell Proxmox :
 
    ```bash

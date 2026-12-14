@@ -1,10 +1,24 @@
 import asyncio
+import logging
 import unittest
 
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
-from pont import MixerTrack, SAMPLES, create_app
+from pont import HideLibwebrtc, MixerTrack, SAMPLES, create_app
+
+
+class LogFilterTests(unittest.TestCase):
+    def test_hides_only_libwebrtc_messages(self):
+        def record(target):
+            return logging.LogRecord(
+                "livekit", logging.WARNING, __file__, 1, "%s:%s:%s - %s",
+                (target, 67, "module", "message"), None,
+            )
+
+        log_filter = HideLibwebrtc()
+        self.assertFalse(log_filter.filter(record("libwebrtc")))
+        self.assertTrue(log_filter.filter(record("livekit_ffi::room_apis::server")))
 
 
 class MixerTests(unittest.IsolatedAsyncioTestCase):

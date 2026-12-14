@@ -17,6 +17,8 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    DeviceSelector,
+    DeviceSelectorConfig,
     EntitySelector,
     EntitySelectorConfig,
     NumberSelector,
@@ -36,6 +38,8 @@ from .const import (
     CONF_CAMERA_ENTITY,
     CONF_GO2RTC_URL,
     CONF_LIVEKIT_URL,
+    CONF_NOTIFY_DEVICES,
+    CONF_NOTIFY_PERSONS,
     CONF_RING_TIMEOUT,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
@@ -159,6 +163,12 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
             key(CONF_VIDEO_STREAM): TextSelector(),
             key(CONF_AUDIO_STREAM): TextSelector(),
             key(CONF_TALK_STREAM): TextSelector(),
+            key(CONF_NOTIFY_PERSONS): EntitySelector(
+                EntitySelectorConfig(domain="person", multiple=True)
+            ),
+            key(CONF_NOTIFY_DEVICES): DeviceSelector(
+                DeviceSelectorConfig(integration="mobile_app", multiple=True)
+            ),
         }
     )
 

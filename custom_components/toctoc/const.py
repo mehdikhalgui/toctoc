@@ -18,6 +18,8 @@ CONF_GO2RTC_URL: Final = "go2rtc_url"
 CONF_VIDEO_STREAM: Final = "video_stream"
 CONF_AUDIO_STREAM: Final = "audio_stream"
 CONF_TALK_STREAM: Final = "talk_stream"
+CONF_NOTIFY_PERSONS: Final = "notify_persons"
+CONF_NOTIFY_DEVICES: Final = "notify_devices"
 
 DEFAULT_RING_TIMEOUT: Final = 30
 MAX_CALL_DURATION: Final = 2 * 3600

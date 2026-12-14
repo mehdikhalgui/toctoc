@@ -72,8 +72,17 @@ def bridge() -> Generator[dict[str, AsyncMock]]:
 
 
 @pytest.fixture
+def intercom_data() -> dict:
+    """Configuration of the intercom created by the entry fixture."""
+    return INTERCOM
+
+
+@pytest.fixture
 async def entry(
-    hass: HomeAssistant, livekit: dict[str, AsyncMock], bridge: dict[str, AsyncMock]
+    hass: HomeAssistant,
+    livekit: dict[str, AsyncMock],
+    bridge: dict[str, AsyncMock],
+    intercom_data: dict,
 ) -> MockConfigEntry:
     """A loaded entry with one intercom."""
     hass.states.async_set(INTERCOM[CONF_TRIGGER_ENTITY], "off")
@@ -83,7 +92,7 @@ async def entry(
         unique_id=SERVER[CONF_LIVEKIT_URL],
         subentries_data=[
             ConfigSubentryData(
-                data=INTERCOM,
+                data=intercom_data,
                 subentry_id="porte",
                 subentry_type=SUBENTRY_INTERCOM,
                 title="Porte",

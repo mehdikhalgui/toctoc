@@ -59,10 +59,14 @@
             "go2rtc_url": "URL go2rtc / Frigate",
             "video_stream": "Flux vidéo",
             "audio_stream": "Flux audio (micro dehors)",
-            "talk_stream": "Flux de parole (haut-parleur dehors)"
+            "talk_stream": "Flux de parole (haut-parleur dehors)",
+            "notify_persons": "Personnes à prévenir",
+            "notify_devices": "Téléphones"
           },
           "data_description": {
-            "go2rtc_url": "Par exemple http://192.168.1.202:5000 pour le go2rtc de Frigate. Laisser vide pour un interphone sans pont."
+            "go2rtc_url": "Par exemple http://192.168.1.202:5000 pour le go2rtc de Frigate. Laisser vide pour un interphone sans pont.",
+            "notify_persons": "Reçoivent une notification d'alarme avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont."
           }
         },
         "reconfigure": {
@@ -75,7 +79,13 @@
             "go2rtc_url": "URL go2rtc / Frigate",
             "video_stream": "Flux vidéo",
             "audio_stream": "Flux audio (micro dehors)",
-            "talk_stream": "Flux de parole (haut-parleur dehors)"
+            "talk_stream": "Flux de parole (haut-parleur dehors)",
+            "notify_persons": "Personnes à prévenir",
+            "notify_devices": "Téléphones"
+          },
+          "data_description": {
+            "notify_persons": "Reçoivent une notification d'alarme avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont."
           }
         }
       },

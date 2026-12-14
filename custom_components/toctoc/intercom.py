@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -32,7 +33,10 @@ from .const import (
     BRIDGE_IDENTITY,
     BRIDGE_TOKEN_TTL,
     CONF_AUDIO_STREAM,
+    CONF_CAMERA_ENTITY,
     CONF_GO2RTC_URL,
+    CONF_NOTIFY_DEVICES,
+    CONF_NOTIFY_PERSONS,
     CONF_RING_TIMEOUT,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
@@ -55,11 +59,13 @@ from .const import (
     STATE_RINGING,
 )
 from .livekit import LiveKitClient, LiveKitError
+from .phones import Phone, Phones
 
 _LOGGER = logging.getLogger(__name__)
 
 # Entities whose state is the timestamp of the last press: any new value is a press.
 TIMESTAMP_DOMAINS = {"event", "button", "input_button"}
+USER_IDENTITY_PREFIX = "ha-"
 
 
 @dataclass
@@ -72,6 +78,8 @@ class Call:
     answered_by: str | None = None
     participants: list[str] = field(default_factory=list)
     unsubs: list[CALLBACK_TYPE] = field(default_factory=list)
+    phones: list[Phone] = field(default_factory=list)
+    phones_task: asyncio.Task[None] | None = None
 
 
 def is_press(event: Event[EventStateChangedData]) -> bool:
@@ -100,6 +108,18 @@ class Intercom:
         self.config = subentry.data
         self.livekit = livekit
         self.bridge = bridge if self.config.get(CONF_GO2RTC_URL) else None
+        self.phones = (
+            Phones(
+                hass,
+                self.id,
+                self.name,
+                self.config[CONF_NOTIFY_PERSONS],
+                self.config.get(CONF_NOTIFY_DEVICES, []),
+                self.config.get(CONF_CAMERA_ENTITY),
+            )
+            if self.config.get(CONF_NOTIFY_PERSONS)
+            else None
+        )
         self.call: Call | None = None
         self.last_call: dict[str, Any] | None = None
         self._update_listeners: list[Callable[[], None]] = []
@@ -173,9 +193,28 @@ class Intercom:
         ]
         _LOGGER.info("%s : appel démarré dans la salle %s", self.name, call.room)
         self._notify(EVENT_STARTED, {"salle": call.room})
+        if self.phones:
+            phones = self.phones
+
+            async def ring_phones() -> None:
+                call.phones = await phones.ring(lambda user: self._meet_url(call, user))
+
+            self._update_phones(call, ring_phones)
         if self.bridge:
             await self._async_start_bridge(call)
         return True
+
+    @callback
+    def _update_phones(self, call: Call, step: Callable[[], Awaitable[None]]) -> None:
+        """Run notification steps of a call one after the other."""
+        previous = call.phones_task
+
+        async def run() -> None:
+            if previous:
+                await asyncio.wait([previous])
+            await step()
+
+        call.phones_task = self.hass.async_create_task(run(), eager_start=True)
 
     async def _async_start_bridge(self, call: Call) -> None:
         assert self.bridge
@@ -220,11 +259,8 @@ class Intercom:
             self._polling = False
         if self.call is not call:
             return
-        names = [
-            p.get("name") or p.get("identity", "")
-            for p in participants
-            if p.get("identity") != BRIDGE_IDENTITY
-        ]
+        others = [p for p in participants if p.get("identity") != BRIDGE_IDENTITY]
+        names = [p.get("name") or p.get("identity", "") for p in others]
         if names == call.participants:
             return
         call.participants = names
@@ -233,6 +269,13 @@ class Intercom:
             call.answered_by = names[0]
             _LOGGER.info("%s : appel pris par %s", self.name, call.answered_by)
             self._notify(EVENT_ANSWERED, {"par": call.answered_by, "salle": call.room})
+            if self.phones:
+                phones, by = self.phones, call.answered_by
+                identity = others[0].get("identity", "")
+                user_id = identity.removeprefix(USER_IDENTITY_PREFIX)
+                self._update_phones(
+                    call, lambda: phones.answered(call.phones, user_id, by)
+                )
         elif not names and call.answered:
             await self.async_end(RESULT_ENDED)
         else:
@@ -261,6 +304,12 @@ class Intercom:
             EVENT_MISSED if result == RESULT_MISSED else EVENT_ENDED,
             {"salle": call.room, **self.last_call},
         )
+        if self.phones and result in (RESULT_MISSED, RESULT_CANCELLED):
+            phones = self.phones
+            if result == RESULT_MISSED:
+                self._update_phones(call, lambda: phones.missed(call.phones, call.started))
+            else:
+                self._update_phones(call, lambda: phones.clear(call.phones))
         if self.bridge:
             try:
                 await self.bridge.stop(call.room)
@@ -277,13 +326,21 @@ class Intercom:
             raise HomeAssistantError("Seuls les utilisateurs Home Assistant peuvent rejoindre un appel")
         if self.call is None:
             raise HomeAssistantError(f"Aucun appel en cours pour {self.name}")
-        token = self.livekit.token(
-            f"ha-{user.id}", self.call.room, PARTICIPANT_TOKEN_TTL, user.name
-        )
+        token = self._token(self.call, user)
         return {
             "url": self.livekit.url,
             "token": token,
             "room": self.call.room,
-            "meet_url": f"{LIVEKIT_MEET_URL}?"
-            + urlencode({"liveKitUrl": self.livekit.url, "token": token}),
+            "meet_url": self._meet_url(self.call, user, token),
         }
+
+    def _token(self, call: Call, user: User) -> str:
+        return self.livekit.token(
+            f"{USER_IDENTITY_PREFIX}{user.id}", call.room, PARTICIPANT_TOKEN_TTL, user.name
+        )
+
+    def _meet_url(self, call: Call, user: User, token: str | None = None) -> str:
+        """LiveKit Meet link already holding the user's token."""
+        return f"{LIVEKIT_MEET_URL}?" + urlencode(
+            {"liveKitUrl": self.livekit.url, "token": token or self._token(call, user)}
+        )

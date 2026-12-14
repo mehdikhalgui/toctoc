@@ -66,8 +66,28 @@ class MixerTrack(MediaStreamTrack):
         return frame
 
 
-async def receive_participant(track, sid, mixer):
+class Level:
+    """Journalise toutes les 5 s le niveau crête d'un flux audio, pour voir s'il porte du son."""
+
+    def __init__(self, name):
+        self.name = name
+        self.peak = 0
+        self.last = time.monotonic()
+
+    def add(self, samples):
+        if samples.size:
+            self.peak = max(self.peak, int(np.abs(samples.astype(np.int32)).max()))
+        now = time.monotonic()
+        if now - self.last >= 5:
+            level = "silence" if self.peak < 100 else f"{100 * self.peak / 32768:.0f} %"
+            LOG.info("Niveau %s : %s", self.name, level)
+            self.peak = 0
+            self.last = now
+
+
+async def receive_participant(track, sid, mixer, name):
     queue = mixer.add(sid)
+    level = Level(f"micro {name}")
     stream = rtc.AudioStream.from_track(
         track=track, sample_rate=RATE, num_channels=1, frame_size_ms=20
     )
@@ -76,6 +96,7 @@ async def receive_participant(track, sid, mixer):
     try:
         async for event in stream:
             samples = np.frombuffer(event.frame.data, dtype=np.int16).copy()
+            level.add(samples)
             pending = np.concatenate((pending, samples))
             while len(pending) >= SAMPLES:
                 chunk, pending = pending[:SAMPLES], pending[SAMPLES:]
@@ -173,12 +194,13 @@ async def publish_camera_audio(track, room):
     )
     resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
     LOG.info("Audio de la sonnette publié dans LiveKit")
+    level = Level("sonnette")
     while True:
         frame = await track.recv()
         for converted in resampler.resample(frame):
-            audio = rtc.AudioFrame(
-                converted.to_ndarray().tobytes(), RATE, 1, converted.samples
-            )
+            samples = converted.to_ndarray()
+            level.add(samples)
+            audio = rtc.AudioFrame(samples.tobytes(), RATE, 1, converted.samples)
             await source.capture_frame(audio)
 
 
@@ -242,7 +264,7 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
                 if track.kind == rtc.TrackKind.KIND_AUDIO:
                     LOG.info("Micro reçu : %s", participant.identity)
                     participant_tasks[publication.sid] = supervise(
-                        receive_participant(track, publication.sid, mixer)
+                        receive_participant(track, publication.sid, mixer, participant.identity)
                     )
 
             @room.on("track_unsubscribed")

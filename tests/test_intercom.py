@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 from freezegun.api import FrozenDateTimeFactory
 import jwt
@@ -180,6 +181,12 @@ async def test_join_service_returns_token_for_calling_user(
     )
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert claims["sub"] == f"ha-{hass_read_only_user.id}"
+    meet = urlsplit(result["meet_url"])
+    assert f"{meet.scheme}://{meet.netloc}{meet.path}" == "https://meet.livekit.io/custom"
+    assert parse_qs(meet.query) == {
+        "liveKitUrl": [SERVER["livekit_url"]],
+        "token": [result["token"]],
+    }
 
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(

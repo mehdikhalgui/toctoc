@@ -26,6 +26,7 @@ POLL_INTERVAL: Final = 2
 BRIDGE_IDENTITY: Final = "toctoc-pont"
 BRIDGE_TOKEN_TTL: Final = 3600
 PARTICIPANT_TOKEN_TTL: Final = 600
+LIVEKIT_MEET_URL: Final = "https://meet.livekit.io/custom"
 
 STATE_IDLE: Final = "idle"
 STATE_RINGING: Final = "ringing"

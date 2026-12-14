@@ -55,7 +55,7 @@ Les automatisations (notifications, lumière…) peuvent utiliser l'entité **Ap
 
 ## Rejoindre un appel
 
-Pendant un appel, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url` et `token`. Le jeton est valable 10 minutes, pour cette salle uniquement, et porte l'identité de l'utilisateur HA (`ha-<id>`). Il fonctionne dans [LiveKit Meet](https://meet.livekit.io) (**Custom**). Une commande WebSocket `toctoc/join` fournit la même chose à la future interface.
+Pendant un appel, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url`, `token` et `meet_url`. `meet_url` est un lien [LiveKit Meet](https://meet.livekit.io) prêt à ouvrir : il contient déjà l'URL et le jeton, il suffit de le copier dans le navigateur. LiveKit Meet est un site tiers qui reçoit le jeton. Le jeton est valable 10 minutes, pour cette salle uniquement, et porte l'identité de l'utilisateur HA (`ha-<id>`). Il faut rejoindre la salle avant la fin du délai de sonnerie ; sinon l'appel est classé « manqué » et la salle est fermée. Une commande WebSocket `toctoc/join` fournit la même chose à la future interface.
 
 Les comptes système ou désactivés n'obtiennent pas de jeton. Le secret API LiveKit reste dans HA.
 

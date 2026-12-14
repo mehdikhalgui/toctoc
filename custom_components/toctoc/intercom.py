@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
 from typing import Any
+from urllib.parse import urlencode
 
 from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigSubentry
@@ -42,6 +43,7 @@ from .const import (
     EVENT_ENDED,
     EVENT_MISSED,
     EVENT_STARTED,
+    LIVEKIT_MEET_URL,
     MAX_CALL_DURATION,
     PARTICIPANT_TOKEN_TTL,
     POLL_INTERVAL,
@@ -275,10 +277,13 @@ class Intercom:
             raise HomeAssistantError("Seuls les utilisateurs Home Assistant peuvent rejoindre un appel")
         if self.call is None:
             raise HomeAssistantError(f"Aucun appel en cours pour {self.name}")
+        token = self.livekit.token(
+            f"ha-{user.id}", self.call.room, PARTICIPANT_TOKEN_TTL, user.name
+        )
         return {
             "url": self.livekit.url,
-            "token": self.livekit.token(
-                f"ha-{user.id}", self.call.room, PARTICIPANT_TOKEN_TTL, user.name
-            ),
+            "token": token,
             "room": self.call.room,
+            "meet_url": f"{LIVEKIT_MEET_URL}?"
+            + urlencode({"liveKitUrl": self.livekit.url, "token": token}),
         }

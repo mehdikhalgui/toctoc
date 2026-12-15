@@ -541,7 +541,7 @@ async def connect_go2rtc(session, base_url, stream, on_track=None, outgoing=None
 
     @pc.on("connectionstatechange")
     def state_changed():
-        LOG.info("Flux %s : connexion %s", stream, pc.connectionState)
+        LOG.info("Flux audio %s : connexion %s", stream, pc.connectionState)
         if pc.connectionState == "connected":
             connected.set()
 
@@ -815,6 +815,7 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
     """Service HTTP piloté par l'intégration Home Assistant."""
     calls = {}
     feeds = {}
+    stopping = False
 
     def open_feed(intercom, base_url, stream):
         feed = feed_factory(session, base_url, stream).start()
@@ -869,10 +870,14 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
     def finished(room, task):
         if calls.get(room, {}).get("task") is task:
             calls.pop(room)
+        after = "arrêt du service" if stopping else "pont toujours prêt"
         if task.cancelled():
-            LOG.info("Appel %s : pont arrêté", room)
+            LOG.info("Appel %s : terminé, salle LiveKit quittée et flux audio fermés (%s)", room, after)
         elif task.exception():
-            LOG.info("Appel %s : pont terminé (%s)", room, task.exception())
+            LOG.info(
+                "Appel %s : interrompu (%s), salle LiveKit quittée et flux audio fermés (%s)",
+                room, task.exception(), after,
+            )
 
     async def start(request):
         data = await read_json(request)
@@ -904,7 +909,7 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
         )
         calls[room] = {"task": task, "speaker": speaker}
         task.add_done_callback(lambda t: finished(room, t))
-        LOG.info("Appel %s : démarrage du pont%s", room, "" if feed else " (flux vidéo ouvert pour l'appel)")
+        LOG.info("Appel %s : le pont rejoint la salle et ouvre les flux audio%s", room, "" if feed else " (flux vidéo ouvert pour l'appel)")
         return web.json_response({"room": room, "status": "demarre"}, status=201)
 
     async def stop(request):
@@ -919,6 +924,8 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
         })
 
     async def shutdown(app):
+        nonlocal stopping
+        stopping = True
         await asyncio.gather(*(stop_call(room) for room in list(calls)))
         await asyncio.gather(*(feed.close() for feed in feeds.values()))
         feeds.clear()
@@ -988,7 +995,7 @@ async def serve(args):
         try:
             await asyncio.Event().wait()
         finally:
-            LOG.info("Arrêt du pont en cours (au plus %s s)", SHUTDOWN_WAIT)
+            LOG.info("Arrêt du service pont en cours (au plus %s s)", SHUTDOWN_WAIT)
             force_exit_after(SHUTDOWN_WAIT)
             watchdog.cancel()
             await runner.cleanup()
@@ -1016,7 +1023,7 @@ def main():
     try:
         asyncio.run(serve(args) if args.serve else run(args))
     except KeyboardInterrupt:
-        LOG.info("Pont arrêté")
+        LOG.info("Service pont arrêté")
     except TimeoutError:
         LOG.error("Délai dépassé en attendant la connexion ou les trames audio/vidéo")
         raise SystemExit(1)

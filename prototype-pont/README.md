@@ -20,6 +20,8 @@ LiveKit relaie les pistes audio/vidéo entre les membres d'une **salle** ; il ne
 5. Il envoie ce mélange par une troisième connexion WebRTC vers le canal de parole de `sonnette_brut`. go2rtc assure ensuite la liaison avec le haut-parleur de la sonnette.
 6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit, ainsi que les flux vidéo permanents. Il ne supprime pas le serveur ni sa configuration. Un seul Ctrl+C suffit (arrêt mesuré en 0,2 s environ, au repos comme pendant un appel) : en mode `--serve`, si la fermeture reste bloquée, le pont s'arrête de force au bout de 10 s (`Arrêt bloqué depuis 10 s : fermeture forcée`). Pendant une sélection de texte dans le terminal, Ctrl+C copie le texte au lieu d'arrêter le pont.
 
+En mode `--serve`, la fin d'un appel n'arrête pas le pont : `Appel … : terminé, salle LiveKit quittée et flux audio fermés (pont toujours prêt)` signifie que le pont a quitté la salle de l'appel et fermé les flux audio (écoute `sonnette` et parole `sonnette_brut`, libérée pour la sonnette). Le service et le flux vidéo restent ouverts pour l'appel suivant. Seul Ctrl+C affiche `Service pont arrêté`.
+
 ```text
 Sonnette -> Frigate/go2rtc -> pont sur le PC -> LiveKit -> participants
 Sonnette <- Frigate/go2rtc <- mélange des voix sur le PC <- LiveKit <- participants

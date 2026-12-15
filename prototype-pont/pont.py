@@ -3,8 +3,10 @@ import asyncio
 import hmac
 import logging
 import os
+import struct
 import threading
 import time
+from dataclasses import dataclass
 from fractions import Fraction
 from getpass import getpass
 
@@ -22,6 +24,15 @@ CONNECT_TIMEOUT = 15
 CLOSE_TIMEOUT = 3
 STOP_WAIT = 5
 SHUTDOWN_WAIT = 10
+# Flux vidéo permanent : silence toléré avant de se reconnecter, et attente entre deux essais.
+FEED_STALL = 10
+FEED_RETRY = (1, 2, 5, 10, 30)
+# Images gardées depuis la dernière image clé (go2rtc en envoie environ une par seconde).
+GOP_LIMIT = 300
+SUBSCRIBER_QUEUE = 120
+# Seul le H.264 est demandé : go2rtc n'envoie alors que la vidéo.
+MSE_CODECS = "avc1.640029,avc1.64002A,avc1.640033,avc1.4D401F,avc1.42E01E"
+START_CODE = b"\x00\x00\x00\x01"
 LOG = logging.getLogger("pont")
 
 
@@ -155,6 +166,347 @@ async def finish(task):
     return task
 
 
+@dataclass(frozen=True)
+class VideoInit:
+    """Description de la piste H.264 tirée du segment d'initialisation MP4 de go2rtc."""
+
+    track_id: int
+    timescale: int
+    width: int
+    height: int
+    length_size: int
+    parameter_sets: bytes
+    default_duration: int = 0
+
+
+@dataclass(frozen=True)
+class VideoSample:
+    """Une image H.264 complète, en Annex B (prête pour un décodeur ou LiveKit)."""
+
+    data: bytes
+    key: bool
+    time: float
+    init: VideoInit
+
+
+def iter_boxes(data, start=0, end=None):
+    """Boîtes MP4 entre start et end : (type, début, début du contenu, fin)."""
+    end = len(data) if end is None else end
+    pos = start
+    while pos + 8 <= end:
+        size = int.from_bytes(data[pos:pos + 4], "big")
+        kind = data[pos + 4:pos + 8].decode("latin-1")
+        header = 8
+        if size == 1:
+            size = int.from_bytes(data[pos + 8:pos + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - pos
+        if size < header or pos + size > end:
+            raise ValueError(f"Boîte MP4 {kind!r} invalide")
+        yield kind, pos, pos + header, pos + size
+        pos += size
+
+
+def find_box(data, path, start=0, end=None):
+    """Contenu (début, fin) de la première boîte trouvée au bout du chemin, sinon None."""
+    for kind, _, body, box_end in iter_boxes(data, start, end):
+        if kind == path[0]:
+            if len(path) == 1:
+                return body, box_end
+            found = find_box(data, path[1:], body, box_end)
+            if found:
+                return found
+    return None
+
+
+def parse_avcc(avcc):
+    """Taille des longueurs de NAL et SPS/PPS (Annex B) d'une boîte avcC."""
+    length_size = (avcc[4] & 3) + 1
+    sets = []
+    pos = 5
+    for count_mask in (0x1F, 0xFF):
+        count = avcc[pos] & count_mask
+        pos += 1
+        for _ in range(count):
+            size = int.from_bytes(avcc[pos:pos + 2], "big")
+            sets.append(START_CODE + avcc[pos + 2:pos + 2 + size])
+            pos += 2 + size
+    return length_size, b"".join(sets)
+
+
+def parse_init(data):
+    """Lit le segment d'initialisation (ftyp + moov) envoyé par go2rtc en MSE."""
+    moov = find_box(data, ("moov",))
+    if moov is None:
+        raise ValueError("Segment d'initialisation MP4 sans moov")
+    durations = {}
+    mvex = find_box(data, ("mvex",), *moov)
+    for kind, _, body, _ in iter_boxes(data, *mvex) if mvex else ():
+        if kind == "trex":
+            track_id, _, duration = struct.unpack_from(">III", data, body + 4)
+            durations[track_id] = duration
+    for kind, _, body, end in iter_boxes(data, *moov):
+        if kind != "trak":
+            continue
+        tkhd = find_box(data, ("tkhd",), body, end)
+        mdhd = find_box(data, ("mdia", "mdhd"), body, end)
+        stsd = find_box(data, ("mdia", "minf", "stbl", "stsd"), body, end)
+        if not (tkhd and mdhd and stsd):
+            continue
+        track_id = struct.unpack_from(">I", data, tkhd[0] + (20 if data[tkhd[0]] == 1 else 12))[0]
+        timescale = struct.unpack_from(">I", data, mdhd[0] + (20 if data[mdhd[0]] == 1 else 12))[0]
+        for entry, _, entry_body, entry_end in iter_boxes(data, stsd[0] + 8, stsd[1]):
+            if entry not in ("avc1", "avc3"):
+                continue
+            width, height = struct.unpack_from(">HH", data, entry_body + 24)
+            # Les boîtes filles suivent les 78 octets fixes de la VisualSampleEntry.
+            avcc = find_box(data, ("avcC",), entry_body + 78, entry_end)
+            if avcc is None:
+                raise ValueError("Piste H.264 sans avcC")
+            length_size, parameter_sets = parse_avcc(data[avcc[0]:avcc[1]])
+            return VideoInit(
+                track_id, timescale, width, height, length_size, parameter_sets,
+                durations.get(track_id, 0),
+            )
+    raise ValueError("Aucune piste H.264 dans le flux go2rtc")
+
+
+def to_annexb(payload, length_size):
+    """Convertit une image AVCC (NAL précédés de leur longueur) en Annex B.
+
+    Retourne (données, image clé IDR, SPS présent).
+    """
+    nals = []
+    idr = sps = False
+    pos = 0
+    while pos + length_size <= len(payload):
+        size = int.from_bytes(payload[pos:pos + length_size], "big")
+        pos += length_size
+        nal = payload[pos:pos + size]
+        pos += size
+        if not nal:
+            continue
+        kind = nal[0] & 0x1F
+        idr |= kind == 5
+        sps |= kind == 7
+        nals.append(START_CODE + nal)
+    return b"".join(nals), idr, sps
+
+
+def parse_fragment(data, init):
+    """Images H.264 d'un fragment MP4 (moof + mdat) envoyé par go2rtc en MSE."""
+    samples = []
+    for kind, moof_start, body, end in iter_boxes(data):
+        if kind != "moof":
+            continue
+        for traf_kind, _, traf, traf_end in iter_boxes(data, body, end):
+            if traf_kind == "traf":
+                samples += _parse_traf(data, moof_start, traf, traf_end, init)
+    return samples
+
+
+def _parse_traf(data, moof_start, start, end, init):
+    u32 = lambda pos: struct.unpack_from(">I", data, pos)[0]  # noqa: E731
+    base = moof_start
+    duration, size, track_id, decode_time = init.default_duration, 0, None, 0
+    runs = []
+    for kind, _, body, _ in iter_boxes(data, start, end):
+        flags = int.from_bytes(data[body + 1:body + 4], "big")
+        if kind == "tfhd":
+            track_id = u32(body + 4)
+            pos = body + 8
+            if flags & 0x1:
+                base = struct.unpack_from(">Q", data, pos)[0]
+                pos += 8
+            if flags & 0x2:
+                pos += 4
+            if flags & 0x8:
+                duration = u32(pos)
+                pos += 4
+            if flags & 0x10:
+                size = u32(pos)
+        elif kind == "tfdt":
+            decode_time = struct.unpack_from(">Q" if data[body] == 1 else ">I", data, body + 4)[0]
+        elif kind == "trun":
+            runs.append((body, flags))
+    if track_id != init.track_id:
+        return []
+    samples = []
+    data_pos = base
+    for body, flags in runs:
+        count = u32(body + 4)
+        pos = body + 8
+        if flags & 0x1:
+            data_pos = base + struct.unpack_from(">i", data, pos)[0]
+            pos += 4
+        if flags & 0x4:
+            pos += 4
+        for _ in range(count):
+            sample_duration, sample_size, offset = duration, size, 0
+            if flags & 0x100:
+                sample_duration = u32(pos)
+                pos += 4
+            if flags & 0x200:
+                sample_size = u32(pos)
+                pos += 4
+            if flags & 0x400:
+                pos += 4
+            if flags & 0x800:
+                offset = struct.unpack_from(">i" if data[body] else ">I", data, pos)[0]
+                pos += 4
+            payload = data[data_pos:data_pos + sample_size]
+            if len(payload) < sample_size:
+                raise ValueError("Image H.264 tronquée dans le fragment MP4")
+            data_pos += sample_size
+            frame, idr, has_sps = to_annexb(payload, init.length_size)
+            if idr and not has_sps:
+                frame = init.parameter_sets + frame
+            samples.append(VideoSample(frame, idr, (decode_time + offset) / init.timescale, init))
+            decode_time += sample_duration
+    return samples
+
+
+class FeedSubscription:
+    """Images d'un flux vidéo destinées à un appel, en commençant par la dernière image clé."""
+
+    def __init__(self, replay):
+        self.queue = asyncio.Queue()
+        self.waiting_key = False
+        for sample in replay:
+            self.queue.put_nowait(sample)
+
+    def push(self, sample):
+        if self.queue.qsize() >= SUBSCRIBER_QUEUE:
+            # Appel en retard : il reprend à la prochaine image clé plutôt que d'accumuler.
+            while not self.queue.empty():
+                self.queue.get_nowait()
+            self.waiting_key = True
+        if self.waiting_key and not sample.key:
+            return
+        self.waiting_key = False
+        self.queue.put_nowait(sample)
+
+    async def get(self):
+        return await self.queue.get()
+
+    def behind(self):
+        """Des images attendent déjà : celle-ci n'est pas la plus récente."""
+        return not self.queue.empty()
+
+
+class VideoFeed:
+    """Vidéo d'un interphone lue en continu chez go2rtc (MSE), prête dès qu'un appel arrive.
+
+    Le flux se reconnecte tout seul ; il garde les images depuis la dernière image clé pour
+    qu'un appel affiche une image tout de suite.
+    """
+
+    def __init__(self, session, base_url, stream):
+        self.session = session
+        self.base_url = base_url.rstrip("/")
+        self.stream = stream
+        self.gop = []
+        self.subscriptions = set()
+        self.state = "connexion"
+        self.error = None
+        self.codec = None
+        self.last = None
+        self.task = None
+
+    def start(self):
+        self.task = asyncio.create_task(self._run(), name=f"flux-{self.stream}")
+        return self
+
+    async def close(self):
+        if self.task:
+            self.task.cancel()
+            await asyncio.wait({self.task}, timeout=CLOSE_TIMEOUT)
+
+    def matches(self, base_url, stream):
+        return self.base_url == base_url.rstrip("/") and self.stream == stream
+
+    def subscribe(self):
+        subscription = FeedSubscription(self.gop)
+        self.subscriptions.add(subscription)
+        return subscription
+
+    def unsubscribe(self, subscription):
+        self.subscriptions.discard(subscription)
+
+    def status(self):
+        return {
+            "go2rtc_url": self.base_url,
+            "video_stream": self.stream,
+            "etat": self.state,
+            "erreur": self.error,
+            "codec": self.codec,
+            "derniere_image": round(time.monotonic() - self.last, 1) if self.last else None,
+        }
+
+    async def _run(self):
+        attempt = 0
+        while True:
+            try:
+                await self._read()
+                problem = "flux fermé par go2rtc"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                problem = str(exc) or type(exc).__name__
+            if self.state == "pret":
+                attempt = 0
+            delay = FEED_RETRY[min(attempt, len(FEED_RETRY) - 1)]
+            attempt += 1
+            if self.state != "erreur" or problem != self.error:
+                LOG.warning("Flux vidéo %s indisponible (%s) : nouvel essai dans %s s", self.stream, problem, delay)
+            self.state, self.error, self.gop = "erreur", problem, []
+            await asyncio.sleep(delay)
+
+    async def _read(self):
+        init = None
+        async with self.session.ws_connect(
+            f"{self.base_url}/live/mse/api/ws", params={"src": self.stream}
+        ) as ws:
+            await ws.send_json({"type": "mse", "value": MSE_CODECS})
+            while True:
+                try:
+                    msg = await asyncio.wait_for(ws.receive(), FEED_STALL)
+                except TimeoutError:
+                    raise TimeoutError(f"aucune image depuis {FEED_STALL} s") from None
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    data = msg.json()
+                    if data.get("type") == "error":
+                        raise RuntimeError(f"go2rtc : {data.get('value')}")
+                    if data.get("type") == "mse":
+                        self.codec = data.get("value")
+                elif msg.type == aiohttp.WSMsgType.BINARY:
+                    if find_box(msg.data, ("moov",)):
+                        init = parse_init(msg.data)
+                    elif init is None:
+                        raise ValueError("Fragment vidéo reçu avant l'initialisation")
+                    for sample in parse_fragment(msg.data, init):
+                        self._add(sample)
+                elif msg.type == aiohttp.WSMsgType.ERROR:
+                    raise ConnectionError(f"flux interrompu : {ws.exception()}")
+                else:
+                    return
+
+    def _add(self, sample):
+        if sample.key:
+            self.gop = [sample]
+        elif not self.gop:
+            return
+        elif len(self.gop) < GOP_LIMIT:
+            self.gop.append(sample)
+        self.last = time.monotonic()
+        if self.state != "pret":
+            LOG.info("Flux vidéo %s prêt (%sx%s)", self.stream, sample.init.width, sample.init.height)
+            self.state, self.error = "pret", None
+        for subscription in self.subscriptions:
+            subscription.push(sample)
+
+
 async def read_signaling(ws, pc, answered):
     pending_candidates = []
     async for msg in ws:
@@ -229,8 +581,9 @@ async def connect_go2rtc(session, base_url, stream, on_track=None, outgoing=None
         raise
 
 
-async def publish_camera_audio(track, room):
+async def publish_camera_audio(track, room, room_ready):
     source = rtc.AudioSource(RATE, 1, queue_size_ms=100)
+    await room_ready.wait()
     local = rtc.LocalAudioTrack.create_audio_track("sonnette-audio", source)
     await room.local_participant.publish_track(
         local, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
@@ -247,33 +600,65 @@ async def publish_camera_audio(track, room):
             await source.capture_frame(audio)
 
 
-async def publish_camera_video(track, room):
-    first = await track.recv()
-    width = min(first.width, 640)
-    width -= width % 2
-    height = max(2, round(first.height * width / first.width / 2) * 2)
-    source = rtc.VideoSource(width, height)
-    local = rtc.LocalVideoTrack.create_video_track("sonnette-video", source)
-    await room.local_participant.publish_track(
-        local, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA)
-    )
-    LOG.info("Vidéo de la sonnette publiée dans LiveKit (%sx%s)", width, height)
-    frame = first
+async def publish_feed_video(feed, room, room_ready):
+    """Publie la vidéo du flux permanent, en commençant par les images depuis la dernière image clé.
+
+    La vidéo est décodée puis réencodée : LiveKit envoie ainsi une image clé à chaque nouvel abonné
+    sans attendre celle de la caméra (le H.264 transmis tel quel n'était pas affiché par LiveKit).
+    """
+    subscription = feed.subscribe()
+    try:
+        await room_ready.wait()
+        await _publish_recoded(subscription, room)
+    finally:
+        feed.unsubscribe(subscription)
+
+
+async def _publish_recoded(subscription, room):
+    init = decoder = source = None
+    errors = 0
     while True:
-        pixels = frame.reformat(width=width, height=height, format="rgba").to_ndarray()
-        source.capture_frame(rtc.VideoFrame(width, height, rtc.VideoBufferType.RGBA, pixels.tobytes()))
-        frame = await track.recv()
+        sample = await subscription.get()
+        if sample.init is not init:
+            init = sample.init
+            decoder = av.CodecContext.create("h264", "r")
+        try:
+            frames = decoder.decode(av.Packet(sample.data))
+        except av.error.FFmpegError:
+            errors += 1
+            if errors in (1, 100) or errors % 1000 == 0:
+                LOG.info("Vidéo : %s images illisibles ignorées", errors)
+            continue
+        # Les images en retard (dont celles depuis la dernière image clé) sont seulement décodées.
+        if not frames or subscription.behind():
+            continue
+        frame = frames[-1]
+        if source is None:
+            width = min(frame.width, 640)
+            width -= width % 2
+            height = max(2, round(frame.height * width / frame.width / 2) * 2)
+            source = rtc.VideoSource(width, height)
+            local = rtc.LocalVideoTrack.create_video_track("sonnette-video", source)
+            await room.local_participant.publish_track(
+                local, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA, simulcast=False)
+            )
+            LOG.info("Vidéo de la sonnette publiée dans LiveKit (%sx%s)", width, height)
+        pixels = frame.reformat(width=width, height=height, format="yuv420p").to_ndarray()
+        source.capture_frame(rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, pixels.tobytes()))
 
 
 async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
-                     audio_stream, talk_stream, probe=False):
+                     audio_stream, talk_stream, probe=False, feed=None):
     tasks = set()
     connections = []
+    opening = []
     room = None
     connecting = None
+    own_feed = None
     mixer = MixerTrack()
     received = set()
     ready = asyncio.Event()
+    room_ready = asyncio.Event()
     participant_tasks = {}
     critical_tasks = set()
 
@@ -284,22 +669,37 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
             critical_tasks.add(task)
         return task
 
-    async def probe_track(track):
-        await track.recv()
-        received.add(track.kind)
-        LOG.info("Première trame %s reçue", track.kind)
+    def received_kind(kind):
+        received.add(kind)
+        LOG.info("Première trame %s reçue", kind)
         if received == {"audio", "video"}:
             ready.set()
+
+    async def probe_track(track):
+        await track.recv()
+        received_kind(track.kind)
+
+    async def probe_video(subscription):
+        try:
+            await subscription.get()
+        finally:
+            feed.unsubscribe(subscription)
+        received_kind("video")
 
     def on_camera_track(track):
         if probe:
             supervise(probe_track(track))
         elif track.kind == "audio":
-            supervise(publish_camera_audio(track, room), critical=True)
-        elif track.kind == "video":
-            supervise(publish_camera_video(track, room), critical=True)
+            supervise(publish_camera_audio(track, room, room_ready), critical=True)
+
+    async def open_connection(stream, **options):
+        pc, ws, reader = await connect_go2rtc(session, frigate_url, stream, **options)
+        connections.append((pc, ws, reader))
+        tasks.add(reader)
 
     try:
+        if feed is None:
+            feed = own_feed = VideoFeed(session, frigate_url, video_stream).start()
         if not probe:
             room = rtc.Room()
 
@@ -327,30 +727,23 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
             connecting = asyncio.create_task(
                 room.connect(livekit_url, token, rtc.RoomOptions(connect_timeout=CONNECT_TIMEOUT))
             )
-            await asyncio.shield(connecting)
-            LOG.info("Connecté à la salle LiveKit : %s", room.name)
-
-        pc, ws, reader = await connect_go2rtc(
-            session, frigate_url, video_stream,
-            on_track=on_camera_track, kinds=("video",)
-        )
-        connections.append((pc, ws, reader))
-        tasks.add(reader)
-        pc, ws, reader = await connect_go2rtc(
-            session, frigate_url, audio_stream,
-            on_track=on_camera_track, kinds=("audio",)
-        )
-        connections.append((pc, ws, reader))
-        tasks.add(reader)
+            # La vidéo, le son et la parole se préparent pendant la connexion à LiveKit.
+            supervise(publish_feed_video(feed, room, room_ready), critical=True)
+            opening.append(asyncio.create_task(open_connection(talk_stream, outgoing=mixer)))
+        else:
+            supervise(probe_video(feed.subscribe()))
+        opening.append(asyncio.create_task(
+            open_connection(audio_stream, on_track=on_camera_track, kinds=("audio",))
+        ))
 
         if probe:
             waiter = supervise(asyncio.wait_for(ready.wait(), timeout=20))
+            await asyncio.gather(*opening)
         else:
-            pc, ws, reader = await connect_go2rtc(
-                session, frigate_url, talk_stream, outgoing=mixer
-            )
-            connections.append((pc, ws, reader))
-            tasks.add(reader)
+            await asyncio.shield(connecting)
+            room_ready.set()
+            LOG.info("Connecté à la salle LiveKit : %s", room.name)
+            await asyncio.gather(*opening)
             LOG.info("Pont actif dans la salle %s", room.name)
             waiter = supervise(ready.wait())
 
@@ -370,6 +763,11 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
                 if task in critical_tasks:
                     raise RuntimeError("Un flux du pont s'est arrêté")
     finally:
+        for task in opening:
+            task.cancel()
+        if opening:
+            # Une connexion qui aboutit malgré tout rejoint la liste à fermer ci-dessous.
+            await asyncio.wait(opening, timeout=CLOSE_TIMEOUT)
         for task in tasks:
             task.cancel()
         for pc, ws, _ in connections:
@@ -377,6 +775,8 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
             await pc.close()
         if tasks:
             await asyncio.wait(tasks, timeout=CLOSE_TIMEOUT)
+        if own_feed:
+            await own_feed.close()
         if connecting:
             await finish(connecting)
         if room:
@@ -408,9 +808,48 @@ async def run(args):
 CALL_FIELDS = ("room", "token", "livekit_url", "go2rtc_url", "video_stream", "audio_stream", "talk_stream")
 
 
-def create_app(secret, session, bridge=run_bridge):
+FEED_FIELDS = ("go2rtc_url", "video_stream")
+
+
+def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
     """Service HTTP piloté par l'intégration Home Assistant."""
     calls = {}
+    feeds = {}
+
+    def open_feed(intercom, base_url, stream):
+        feed = feed_factory(session, base_url, stream).start()
+        feeds[intercom] = feed
+        LOG.info("Interphone %s : flux vidéo %s maintenu ouvert", intercom, stream)
+        return feed
+
+    async def read_json(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            raise web.HTTPBadRequest(text="JSON invalide")
+        if not isinstance(data, dict):
+            raise web.HTTPBadRequest(text="Objet JSON attendu")
+        return data
+
+    async def configure(request):
+        intercom = request.match_info["intercom"]
+        data = await read_json(request)
+        if not all(isinstance(data.get(name), str) and data[name] for name in FEED_FIELDS):
+            raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(FEED_FIELDS)}")
+        feed = feeds.get(intercom)
+        if feed and feed.matches(data["go2rtc_url"], data["video_stream"]):
+            return web.json_response(feed.status())
+        if feed:
+            await feed.close()
+        feed = open_feed(intercom, data["go2rtc_url"], data["video_stream"])
+        return web.json_response(feed.status(), status=201)
+
+    async def remove(request):
+        feed = feeds.pop(request.match_info["intercom"], None)
+        if not feed:
+            raise web.HTTPNotFound()
+        await feed.close()
+        return web.Response(status=204)
 
     @web.middleware
     async def require_secret(request, handler):
@@ -436,13 +875,8 @@ def create_app(secret, session, bridge=run_bridge):
             LOG.info("Appel %s : pont terminé (%s)", room, task.exception())
 
     async def start(request):
-        try:
-            data = await request.json()
-        except ValueError:
-            raise web.HTTPBadRequest(text="JSON invalide")
-        if not isinstance(data, dict) or not all(
-            isinstance(data.get(name), str) and data[name] for name in CALL_FIELDS
-        ):
+        data = await read_json(request)
+        if not all(isinstance(data.get(name), str) and data[name] for name in CALL_FIELDS):
             raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(CALL_FIELDS)}")
         room = data["room"]
         if room in calls:
@@ -452,6 +886,10 @@ def create_app(secret, session, bridge=run_bridge):
             if entry["speaker"] == speaker:
                 LOG.info("Canal de parole déjà utilisé par %s : ancien appel arrêté", other)
                 await stop_call(other)
+        intercom = data.get("interphone")
+        feed = feeds.get(intercom) if isinstance(intercom, str) else None
+        if feed and not feed.matches(data["go2rtc_url"], data["video_stream"]):
+            feed = None
         task = asyncio.create_task(
             bridge(
                 session,
@@ -461,11 +899,12 @@ def create_app(secret, session, bridge=run_bridge):
                 video_stream=data["video_stream"],
                 audio_stream=data["audio_stream"],
                 talk_stream=data["talk_stream"],
+                feed=feed,
             )
         )
         calls[room] = {"task": task, "speaker": speaker}
         task.add_done_callback(lambda t: finished(room, t))
-        LOG.info("Appel %s : démarrage du pont", room)
+        LOG.info("Appel %s : démarrage du pont%s", room, "" if feed else " (flux vidéo ouvert pour l'appel)")
         return web.json_response({"room": room, "status": "demarre"}, status=201)
 
     async def stop(request):
@@ -474,14 +913,21 @@ def create_app(secret, session, bridge=run_bridge):
         return web.Response(status=204)
 
     async def health(request):
-        return web.json_response({"appels": sorted(calls)})
+        return web.json_response({
+            "appels": sorted(calls),
+            "interphones": {intercom: feed.status() for intercom, feed in feeds.items()},
+        })
 
     async def shutdown(app):
         await asyncio.gather(*(stop_call(room) for room in list(calls)))
+        await asyncio.gather(*(feed.close() for feed in feeds.values()))
+        feeds.clear()
 
     app = web.Application(middlewares=[require_secret])
     app.router.add_post("/appels", start)
     app.router.add_delete("/appels/{room}", stop)
+    app.router.add_put("/interphones/{intercom}", configure)
+    app.router.add_delete("/interphones/{intercom}", remove)
     app.router.add_get("/sante", health)
     app.on_shutdown.append(shutdown)
     return app

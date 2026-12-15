@@ -63,6 +63,17 @@ STATE_RINGING: Final = "ringing"
 STATE_IN_CALL: Final = "in_call"
 CALL_STATES: Final = [STATE_IDLE, STATE_RINGING, STATE_IN_CALL]
 
+# Video the bridge keeps open for each intercom, so calls show it at once.
+BRIDGE_CHECK_INTERVAL: Final = 30
+BRIDGE_RELEASE_TIMEOUT: Final = 2
+BRIDGE_READY: Final = "ready"
+BRIDGE_CONNECTING: Final = "connecting"
+BRIDGE_ERROR: Final = "error"
+BRIDGE_UNREACHABLE: Final = "unreachable"
+BRIDGE_STATES: Final = [BRIDGE_READY, BRIDGE_CONNECTING, BRIDGE_ERROR, BRIDGE_UNREACHABLE]
+# Feed states reported by the bridge (in French) to the sensor states.
+BRIDGE_FEED_STATES: Final = {"pret": BRIDGE_READY, "connexion": BRIDGE_CONNECTING, "erreur": BRIDGE_ERROR}
+
 EVENT_STARTED: Final = "appel_demarre"
 EVENT_ANSWERED: Final = "appel_repondu"
 EVENT_ENDED: Final = "appel_termine"

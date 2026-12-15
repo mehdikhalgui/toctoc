@@ -154,6 +154,18 @@
           "ringing": "Ringing",
           "in_call": "In call"
         }
+      },
+      "bridge_video": {
+        "name": "Bridge video",
+        "state": {
+          "ready": "Ready",
+          "connecting": "Connecting",
+          "error": "Error",
+          "unreachable": "Bridge unreachable"
+        },
+        "state_attributes": {
+          "erreur": { "name": "Error" }
+        }
       }
     },
     "event": {

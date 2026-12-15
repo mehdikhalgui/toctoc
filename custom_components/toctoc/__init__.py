@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -25,14 +27,17 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from .bridge import BridgeClient
+from .bridge import BridgeClient, BridgeError
 from .capture import async_setup_captures
 from .const import (
     ACTION_DECLINE,
     ACTION_PREFIX,
     ACTION_QUICK,
+    BRIDGE_CHECK_INTERVAL,
+    BRIDGE_RELEASE_TIMEOUT,
     CONF_API_KEY,
     CONF_API_SECRET,
     CONF_BRIDGE_SECRET,
@@ -242,8 +247,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bo
     for intercom in intercoms.values():
         intercom.async_start()
     entry.async_on_unload(entry.add_update_listener(_async_reload))
+    if bridge and any(intercom.keeps_video_open for intercom in intercoms.values()):
+        _start_bridge_checks(hass, entry, bridge)
     async_dispatcher_send(hass, SIGNAL_UPDATE)
     return True
+
+
+@callback
+def _start_bridge_checks(hass: HomeAssistant, entry: TocTocConfigEntry, bridge: BridgeClient) -> None:
+    """Keep each intercom's video open in the bridge, even after the bridge restarts."""
+    intercoms = [i for i in entry.runtime_data.intercoms.values() if i.keeps_video_open]
+    checking = False
+
+    async def check(_now: datetime | None = None) -> None:
+        nonlocal checking
+        if checking:
+            return
+        checking = True
+        try:
+            try:
+                feeds = (await bridge.health()).get("interphones")
+            except BridgeError:
+                feeds = None
+            else:
+                feeds = feeds if isinstance(feeds, dict) else {}
+            for intercom in intercoms:
+                await intercom.async_sync_bridge(feeds)
+        finally:
+            checking = False
+
+    entry.async_on_unload(
+        async_track_time_interval(hass, check, timedelta(seconds=BRIDGE_CHECK_INTERVAL))
+    )
+    entry.async_create_background_task(hass, check(), "toctoc_bridge_check")
 
 
 async def _async_reload(hass: HomeAssistant, entry: TocTocConfigEntry) -> None:
@@ -254,6 +290,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> b
     """Close active calls and unload platforms."""
     for intercom in entry.runtime_data.intercoms.values():
         await intercom.async_shutdown()
+        if intercom.bridge and intercom.keeps_video_open:
+            # Done before a reload sets it up again; a stopped bridge must not delay the unload.
+            try:
+                async with asyncio.timeout(BRIDGE_RELEASE_TIMEOUT):
+                    await intercom.bridge.remove(intercom.id)
+            except (BridgeError, TimeoutError):
+                pass
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     # The entry still counts as loaded here: tell the interface once it is gone.
     hass.loop.call_soon(async_dispatcher_send, hass, SIGNAL_UPDATE)

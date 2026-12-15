@@ -1,11 +1,11 @@
 """Fixtures for TocToc tests."""
 
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentryData
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -67,8 +67,11 @@ def bridge() -> Generator[dict[str, AsyncMock]]:
     with (
         patch(f"{base}.start", AsyncMock()) as start,
         patch(f"{base}.stop", AsyncMock()) as stop,
+        patch(f"{base}.health", AsyncMock(return_value={"appels": [], "interphones": {}})) as health,
+        patch(f"{base}.configure", AsyncMock(return_value={"etat": "connexion"})) as configure,
+        patch(f"{base}.remove", AsyncMock()) as remove,
     ):
-        yield {"start": start, "stop": stop}
+        yield {"start": start, "stop": stop, "health": health, "configure": configure, "remove": remove}
 
 
 @pytest.fixture
@@ -83,7 +86,7 @@ async def entry(
     livekit: dict[str, AsyncMock],
     bridge: dict[str, AsyncMock],
     intercom_data: dict,
-) -> MockConfigEntry:
+) -> AsyncGenerator[MockConfigEntry]:
     """A loaded entry with one intercom."""
     hass.states.async_set(INTERCOM[CONF_TRIGGER_ENTITY], "off")
     config_entry = MockConfigEntry(
@@ -103,4 +106,7 @@ async def entry(
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    return config_entry
+    yield config_entry
+    if config_entry.state is ConfigEntryState.LOADED:
+        await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()

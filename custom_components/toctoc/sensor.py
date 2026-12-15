@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TocTocConfigEntry
-from .const import CALL_STATES
+from .const import BRIDGE_STATES, CALL_STATES
 from .entity import IntercomEntity
 
 
@@ -18,12 +19,37 @@ async def async_setup_entry(
     entry: TocTocConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add one call state sensor per intercom."""
+    """Add one call state sensor per intercom, and the bridge video state when it has one."""
     for intercom in entry.runtime_data.intercoms.values():
-        async_add_entities(
-            [CallStateSensor(intercom, "call_state")],
-            config_subentry_id=intercom.id,
+        entities: list[SensorEntity] = [CallStateSensor(intercom, "call_state")]
+        if intercom.keeps_video_open:
+            entities.append(BridgeVideoSensor(intercom, "bridge_video"))
+        async_add_entities(entities, config_subentry_id=intercom.id)
+
+
+class BridgeVideoSensor(IntercomEntity, SensorEntity):
+    """Whether the bridge holds the intercom's video ready for the next call."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = BRIDGE_STATES
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the bridge checks."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.intercom.async_add_update_listener(self.async_write_ha_state)
         )
+
+    @property
+    def native_value(self) -> str | None:
+        """Video state in the bridge; unknown until the first check."""
+        return self.intercom.bridge_state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why the video is not ready."""
+        return {"erreur": self.intercom.bridge_error}
 
 
 class CallStateSensor(IntercomEntity, SensorEntity):

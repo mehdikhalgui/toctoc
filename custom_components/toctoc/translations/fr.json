@@ -154,6 +154,18 @@
           "ringing": "Sonne",
           "in_call": "En cours"
         }
+      },
+      "bridge_video": {
+        "name": "Vidéo du pont",
+        "state": {
+          "ready": "Prête",
+          "connecting": "Connexion",
+          "error": "Erreur",
+          "unreachable": "Pont injoignable"
+        },
+        "state_attributes": {
+          "erreur": { "name": "Erreur" }
+        }
       }
     },
     "event": {

@@ -38,8 +38,11 @@ from .capture import DATA_CAPTURES
 from .const import (
     ANSWER_MEET,
     ANSWER_QUERY,
+    BRIDGE_ERROR,
+    BRIDGE_FEED_STATES,
     BRIDGE_IDENTITY,
     BRIDGE_TOKEN_TTL,
+    BRIDGE_UNREACHABLE,
     CAPTURE_WAIT,
     CONF_ANSWER_WITH,
     CONF_AUDIO_STREAM,
@@ -174,6 +177,9 @@ class Intercom:
         self._event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._unsub_trigger: CALLBACK_TYPE | None = None
         self._polling = False
+        # Video kept open by the bridge for this intercom (None: not checked yet).
+        self.bridge_state: str | None = None
+        self.bridge_error: str | None = None
 
     @property
     def state(self) -> str:
@@ -382,10 +388,53 @@ class Intercom:
                     "video_stream": self.config.get(CONF_VIDEO_STREAM),
                     "audio_stream": self.config.get(CONF_AUDIO_STREAM),
                     "talk_stream": self.config.get(CONF_TALK_STREAM),
+                    # Lets the bridge use the video it keeps open for this intercom.
+                    "interphone": self.id,
                 }
             )
         except BridgeError as err:
             _LOGGER.error("%s : le pont n'a pas rejoint l'appel : %s", self.name, err)
+
+    @property
+    def keeps_video_open(self) -> bool:
+        """Whether the bridge should keep this intercom's video open between calls."""
+        return bool(self.bridge and self.config.get(CONF_VIDEO_STREAM))
+
+    async def async_sync_bridge(self, feeds: dict[str, Any] | None) -> None:
+        """Push the video settings if the bridge lacks them, then record its status.
+
+        feeds: the bridge's video status per intercom, None if the bridge is unreachable.
+        """
+        assert self.bridge
+        if feeds is None:
+            self._set_bridge_state(BRIDGE_UNREACHABLE, "Pont injoignable")
+            return
+        url = self.config[CONF_GO2RTC_URL]
+        stream = self.config[CONF_VIDEO_STREAM]
+        status = feeds.get(self.id)
+        if not isinstance(status, dict) or (
+            status.get("go2rtc_url"), status.get("video_stream")
+        ) != (url.rstrip("/"), stream):
+            try:
+                status = await self.bridge.configure(self.id, url, stream)
+            except BridgeError as err:
+                self._set_bridge_state(BRIDGE_UNREACHABLE, str(err))
+                return
+        self._set_bridge_state(
+            BRIDGE_FEED_STATES.get(status.get("etat"), BRIDGE_ERROR), status.get("erreur")
+        )
+
+    @callback
+    def _set_bridge_state(self, state: str, error: str | None) -> None:
+        if (state, error) == (self.bridge_state, self.bridge_error):
+            return
+        if state in (BRIDGE_ERROR, BRIDGE_UNREACHABLE):
+            _LOGGER.warning("%s : vidéo du pont indisponible (%s)", self.name, error or state)
+        elif self.bridge_state in (BRIDGE_ERROR, BRIDGE_UNREACHABLE):
+            _LOGGER.info("%s : vidéo du pont rétablie", self.name)
+        self.bridge_state, self.bridge_error = state, error
+        for listener in list(self._update_listeners):
+            listener()
 
     @callback
     def _on_ring_timeout(self, _now: datetime) -> None:

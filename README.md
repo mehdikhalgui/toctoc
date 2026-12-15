@@ -2,7 +2,7 @@
 
 Intégration Home Assistant qui transforme une sonnette en interphone : un appui crée un appel LiveKit, le pont y fait entrer la sonnette (image, son et haut-parleur) et chaque utilisateur HA peut rejoindre l'appel avec un jeton temporaire.
 
-> **État : version 0.3.1, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)). Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
+> **État : version 0.5.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)) ; HA lui envoie le flux vidéo de chaque interphone et vérifie toutes les 30 s qu'il le garde ouvert. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement
 
@@ -94,6 +94,7 @@ Chaque interphone est un appareil avec :
 | Entité | Rôle |
 |---|---|
 | Capteur **État de l'appel** | `idle`, `ringing` ou `in_call`. Attributs : salle, début, qui a répondu, participants, dernier appel |
+| Capteur **Vidéo du pont** (diagnostic, seulement avec un pont et un flux vidéo) | `ready`, `connecting`, `error` ou `unreachable` : état du flux vidéo que le pont garde ouvert pour que l'image s'affiche dès la sonnerie. Attribut `erreur` |
 | Événement **Appel** | `appel_demarre`, `appel_repondu`, `appel_termine`, `appel_manque` ou `appel_refuse` (toutes les personnes prévenues ont refusé) |
 | Bouton **Sonner** | Démarre un appel comme le déclencheur |
 | Bouton **Raccrocher** | Termine l'appel en cours |

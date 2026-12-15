@@ -14,11 +14,11 @@ Il ne modifie pas la configuration de Frigate ni celle de Home Assistant. Il n'e
 LiveKit relaie les pistes audio/vidéo entre les membres d'une **salle** ; il ne réalise pas lui-même le mixage nécessaire au haut-parleur de la sonnette. Le script `pont.py` est un participant technique, identifié ici par `pont`, qui fait ce travail.
 
 1. Il demande un jeton temporaire, sans l'afficher ni l'enregistrer, puis rejoint la salle autorisée par ce jeton.
-2. Il négocie deux connexions WebRTC avec le go2rtc de Frigate, en passant par son interface de signalisation `live/webrtc/api/ws` : une pour la vidéo, une pour l'audio. Le programme ne se connecte pas directement à la caméra.
-3. Il décode la vidéo, la réduit à une largeur maximale de 640 pixels, puis la publie dans LiveKit. Il convertit le son de la sonnette en audio mono à 48 kHz et le publie séparément.
+2. Il lit la vidéo chez le go2rtc de Frigate en MSE (`live/mse/api/ws`, le même flux que la carte caméra de HA) et l'audio par une connexion WebRTC (`live/webrtc/api/ws`). Ces connexions s'ouvrent en parallèle de la connexion à LiveKit. Le programme ne se connecte pas directement à la caméra.
+3. Il décode la vidéo, la réduit à une largeur maximale de 640 pixels, puis la réencode et la publie dans LiveKit, en une seule qualité (sans simulcast). Il convertit le son de la sonnette en audio mono à 48 kHz et le publie séparément.
 4. Il reçoit les pistes audio des autres participants et additionne leurs échantillons par blocs de 20 ms. Il limite les valeurs pour éviter un débordement numérique ; des voix très fortes peuvent néanmoins saturer.
 5. Il envoie ce mélange par une troisième connexion WebRTC vers le canal de parole de `sonnette_brut`. go2rtc assure ensuite la liaison avec le haut-parleur de la sonnette.
-6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit. Il ne supprime pas le serveur ni sa configuration. Un seul Ctrl+C suffit : en mode `--serve`, si la fermeture reste bloquée, le pont s'arrête de force au bout de 10 s (`Arrêt bloqué depuis 10 s : fermeture forcée`). Pendant une sélection de texte dans le terminal, Ctrl+C copie le texte au lieu d'arrêter le pont.
+6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit, ainsi que les flux vidéo permanents. Il ne supprime pas le serveur ni sa configuration. Un seul Ctrl+C suffit (arrêt mesuré en 0,2 s environ, au repos comme pendant un appel) : en mode `--serve`, si la fermeture reste bloquée, le pont s'arrête de force au bout de 10 s (`Arrêt bloqué depuis 10 s : fermeture forcée`). Pendant une sélection de texte dans le terminal, Ctrl+C copie le texte au lieu d'arrêter le pont.
 
 ```text
 Sonnette -> Frigate/go2rtc -> pont sur le PC -> LiveKit -> participants
@@ -138,10 +138,28 @@ New-NetFirewallRule -DisplayName "TocToc pont" -Direction Inbound -Protocol TCP 
 
 | Requête (avec `Authorization: Bearer <secret>`) | Effet |
 |---|---|
+| `PUT /interphones/{id}` | Garde ouvert en permanence le flux vidéo (`go2rtc_url`, `video_stream`) de l'interphone. Répond 201 si le flux est (ré)ouvert, 200 s'il était déjà configuré ainsi |
+| `DELETE /interphones/{id}` | Ferme le flux vidéo permanent de l'interphone |
 | `POST /appels` | Rejoint la salle indiquée et relie la sonnette. Un nouvel appel sur le même canal de parole remplace le précédent |
 | `DELETE /appels/{salle}` | Quitte la salle et libère le canal de parole |
-| `GET /sante` | Liste les appels en cours |
+| `GET /sante` | Liste les appels en cours et l'état du flux vidéo de chaque interphone (`connexion`, `pret`, `erreur`) |
 
-Les flux go2rtc sont envoyés par HA pour chaque appel ; les options `--frigate-url` et `--*-stream` ne servent qu'au mode manuel.
+Les flux go2rtc sont envoyés par HA ; les options `--frigate-url` et `--*-stream` ne servent qu'au mode manuel.
+
+### Flux vidéo toujours ouvert
+
+HA interroge `/sante` au démarrage puis toutes les 30 s, et envoie `PUT /interphones/{id}` pour chaque interphone absent ou modifié. Un pont relancé à la main reçoit donc sa configuration en moins de 30 s, sans rien faire côté HA.
+
+Le pont lit alors la vidéo en continu, se reconnecte seul si go2rtc coupe (nouvel essai après 1 à 30 s), et garde les images depuis la dernière image clé. À l'arrivée d'un appel, il publie immédiatement la première image, sans attendre la caméra. Un appel qui arrive avant la configuration ouvre son propre flux vidéo, fermé à la fin de l'appel (`flux vidéo ouvert pour l'appel` dans le journal).
+
+Mesures du 15 décembre 2026 (appel qui rejoint une salle déjà active) :
+
+| Étape | Avant | Après |
+|---|---|---|
+| Première image envoyée à LiveKit après `POST /appels` | 0,4 à 1,1 s | 0,35 s |
+| Première image reçue par un spectateur Python | 0,67 s | 0,4 à 0,5 s |
+| Première image décodée dans le navigateur après connexion | – | 0,5 à 0,6 s |
+
+La vidéo est réencodée plutôt que transmise telle quelle : LiveKit peut ainsi fournir une image clé à chaque nouvel arrivant sans attendre celle de la caméra (environ toutes les secondes). Un essai de transmission directe du H.264 de la caméra n'a affiché aucune image chez les spectateurs.
 
 `DELETE` répond en 5 s au plus, même si LiveKit tarde à fermer les flux : le nettoyage continue en arrière-plan. Une connexion à LiveKit en cours n'est jamais interrompue (le SDK LiveKit arrête le processus dans ce cas) ; elle est limitée à 15 s.

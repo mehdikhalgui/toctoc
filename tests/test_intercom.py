@@ -18,6 +18,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
+from custom_components.toctoc.bridge import BridgeError
 from custom_components.toctoc.const import BRIDGE_IDENTITY, DOMAIN
 
 from .conftest import SERVER
@@ -64,6 +65,7 @@ async def test_answered_call_ends_when_last_participant_leaves(
     payload = bridge["start"].await_args.args[0]
     assert payload["room"] == room
     assert payload["talk_stream"] == "sonnette_brut"
+    assert payload["interphone"] == "porte"
     claims = jwt.decode(payload["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert claims["sub"] == BRIDGE_IDENTITY
     assert claims["video"]["room"] == room
@@ -95,6 +97,37 @@ async def test_answered_call_ends_when_last_participant_leaves(
     assert hass.states.get(event).attributes["event_type"] == "appel_termine"
     bridge["stop"].assert_awaited_once_with(room)
     livekit["delete_room"].assert_awaited_once_with(room)
+
+
+async def test_bridge_keeps_intercom_video_open(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    bridge: dict[str, AsyncMock],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    sensor = entity_id(hass, "sensor", "bridge_video")
+    # The first check pushes the settings the bridge does not have yet.
+    bridge["configure"].assert_awaited_once_with("porte", "http://frigate:5000", "sonnette_sub")
+    assert hass.states.get(sensor).state == "connecting"
+
+    ready = {"go2rtc_url": "http://frigate:5000", "video_stream": "sonnette_sub", "etat": "pret", "erreur": None}
+    bridge["health"].return_value = {"interphones": {"porte": ready}}
+    await advance(hass, freezer, 30)
+    assert hass.states.get(sensor).state == "ready"
+    assert bridge["configure"].await_count == 1
+
+    bridge["health"].side_effect = BridgeError("Pont injoignable")
+    await advance(hass, freezer, 30)
+    assert hass.states.get(sensor).state == "unreachable"
+
+    # A restarted bridge has forgotten the intercom: it gets the settings again.
+    bridge["health"].side_effect = None
+    bridge["health"].return_value = {"appels": [], "interphones": {}}
+    await advance(hass, freezer, 30)
+    assert bridge["configure"].await_count == 2
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    bridge["remove"].assert_awaited_once_with("porte")
 
 
 async def test_unanswered_call_is_missed(

@@ -164,6 +164,8 @@ class TocToc extends EventTarget {
       await hass.connection.subscribeMessage((msg) => this._onIntercoms(msg.intercoms), {
         type: "toctoc/subscribe",
       });
+      // Loaded ahead, so a call's video does not wait for the library.
+      (window.requestIdleCallback ?? setTimeout)(() => loadLiveKit().catch(() => {}));
     } catch (err) {
       console.info("TocToc : intégration non chargée", err);
     }

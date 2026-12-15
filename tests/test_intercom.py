@@ -19,11 +19,19 @@ from pytest_homeassistant_custom_component.common import (
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
 from custom_components.toctoc.bridge import BridgeError
-from custom_components.toctoc.const import BRIDGE_IDENTITY, DOMAIN
+from custom_components.toctoc.const import (
+    BRIDGE_IDENTITY,
+    DOMAIN,
+    JOIN_TOKEN_TTL,
+    MEET_TOKEN_TTL,
+    VIEWER_TOKEN_TTL,
+)
 
 from .conftest import SERVER
 
 TRIGGER = "binary_sensor.sonnette_visiteur"
+# Permanent room of the "Porte" intercom (subentry "porte").
+ROOM = "toctoc-porte-port"
 
 
 def entity_id(hass: HomeAssistant, domain: str, key: str) -> str:
@@ -36,6 +44,13 @@ async def advance(hass: HomeAssistant, freezer: FrozenDateTimeFactory, seconds: 
     freezer.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
+
+
+def joined(entry: MockConfigEntry, user_id: str = "abc") -> str:
+    """Identity of someone given a token for the active call, as by toctoc/join."""
+    identity = f"ha-{user_id}-1a2b3c"
+    entry.runtime_data.intercoms["porte"].call.identities.add(identity)
+    return identity
 
 
 async def ring(hass: HomeAssistant) -> None:
@@ -55,28 +70,34 @@ async def test_answered_call_ends_when_last_participant_leaves(
     sensor = entity_id(hass, "sensor", "call_state")
     event = entity_id(hass, "event", "call")
     assert hass.states.get(sensor).state == "idle"
+    # Someone left over from an earlier call, and a preview: neither answers the new call.
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": "ha-ancien-1a2b3c", "name": "Ancien"},
+        {"identity": "apercu-abc-1a2b3c", "name": "Mehdi"},
+    ]
 
     await ring(hass)
     state = hass.states.get(sensor)
     assert state.state == "ringing"
-    room = state.attributes["salle"]
+    assert state.attributes["salle"] == ROOM
+    key = state.attributes["appel"]
     assert hass.states.get(event).attributes["event_type"] == "appel_demarre"
-
-    payload = bridge["start"].await_args.args[0]
-    assert payload["room"] == room
-    assert payload["talk_stream"] == "sonnette_brut"
-    assert payload["interphone"] == "porte"
-    claims = jwt.decode(payload["token"], SERVER["api_secret"], algorithms=["HS256"])
-    assert claims["sub"] == BRIDGE_IDENTITY
-    assert claims["video"]["room"] == room
+    # The bridge is already in the permanent room: the call only opens its audio.
+    bridge["start_call"].assert_awaited_with(
+        "porte", {"appel": key, "audio_stream": "sonnette", "talk_stream": "sonnette_brut"}
+    )
 
     # A second press while ringing does not create another call.
     await ring(hass)
-    assert bridge["start"].await_count == 1
+    assert hass.states.get(sensor).attributes["appel"] == key
+    await advance(hass, freezer, 3)
+    assert hass.states.get(sensor).state == "ringing"
 
+    identity = joined(entry)
     livekit["list_participants"].return_value = [
         {"identity": BRIDGE_IDENTITY, "name": "Porte"},
-        {"identity": "ha-1", "name": "Mehdi"},
+        {"identity": identity, "name": "Mehdi"},
     ]
     await advance(hass, freezer, 3)
     state = hass.states.get(sensor)
@@ -88,33 +109,93 @@ async def test_answered_call_ends_when_last_participant_leaves(
     await advance(hass, freezer, 30)
     assert hass.states.get(sensor).state == "in_call"
 
-    livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": "ha-ancien-1a2b3c"},
+    ]
     await advance(hass, freezer, 3)
     state = hass.states.get(sensor)
     assert state.state == "idle"
+    assert state.attributes["salle"] is None
     assert state.attributes["dernier_appel"]["resultat"] == "termine"
     assert state.attributes["dernier_appel"]["repondu_par"] == "Mehdi"
     assert hass.states.get(event).attributes["event_type"] == "appel_termine"
-    bridge["stop"].assert_awaited_once_with(room)
-    livekit["delete_room"].assert_awaited_once_with(room)
+    # The room stays for the next call: only its audio closes and the users leave.
+    bridge["end_call"].assert_awaited_once_with("porte")
+    livekit["remove_participant"].assert_awaited_once_with(ROOM, "ha-ancien-1a2b3c")
 
 
-async def test_bridge_keeps_intercom_video_open(
+def ready(left: int = 3500, call: str | None = None) -> dict:
+    """Bridge status of an intercom whose video and room are ready."""
+    return {
+        "go2rtc_url": "http://frigate:5000",
+        "video_stream": "sonnette_sub",
+        "etat": "pret",
+        "erreur": None,
+        "salle": {"nom": ROOM, "etat": "connecte", "erreur": None, "jeton_restant": left},
+        "appel": call,
+    }
+
+
+async def test_bridge_stays_in_permanent_room(
     hass: HomeAssistant,
     entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
     bridge: dict[str, AsyncMock],
     freezer: FrozenDateTimeFactory,
 ) -> None:
     sensor = entity_id(hass, "sensor", "bridge_video")
-    # The first check pushes the settings the bridge does not have yet.
-    bridge["configure"].assert_awaited_once_with("porte", "http://frigate:5000", "sonnette_sub")
+    # The first check gives the bridge the video settings, the room and its token.
+    bridge["configure"].assert_awaited_once()
+    intercom, config = bridge["configure"].await_args.args
+    assert intercom == "porte"
+    assert config["go2rtc_url"] == "http://frigate:5000"
+    assert config["video_stream"] == "sonnette_sub"
+    assert config["livekit_url"] == SERVER["livekit_url"]
+    assert config["room"] == ROOM
+    assert "reconnecter" not in config
+    claims = jwt.decode(config["token"], SERVER["api_secret"], algorithms=["HS256"])
+    assert claims["sub"] == BRIDGE_IDENTITY
+    assert claims["video"]["room"] == ROOM
+    assert claims["video"]["canPublishSources"] == ["camera", "microphone"]
+    assert claims["video"]["canPublishData"] is False
     assert hass.states.get(sensor).state == "connecting"
 
-    ready = {"go2rtc_url": "http://frigate:5000", "video_stream": "sonnette_sub", "etat": "pret", "erreur": None}
-    bridge["health"].return_value = {"interphones": {"porte": ready}}
+    bridge["health"].return_value = {"interphones": {"porte": ready()}}
+    livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
     await advance(hass, freezer, 30)
-    assert hass.states.get(sensor).state == "ready"
+    state = hass.states.get(sensor)
+    assert state.state == "ready"
+    assert state.attributes["salle"] == ROOM
+    assert state.attributes["etat_salle"] == "connecte"
     assert bridge["configure"].await_count == 1
+
+    # At rest, users still in the room are disconnected.
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": "ha-abc-1a2b3c"},
+        {"identity": "apercu-abc-1a2b3c"},
+    ]
+    await advance(hass, freezer, 30)
+    livekit["remove_participant"].assert_awaited_once_with(ROOM, "ha-abc-1a2b3c")
+
+    # The bridge thinks it is connected but LiveKit no longer has it: it reconnects.
+    livekit["list_participants"].return_value = []
+    await advance(hass, freezer, 30)
+    assert bridge["configure"].await_args.args[1]["reconnecter"] is True
+
+    # Half of its token used: the bridge gets a new one.
+    livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
+    bridge["health"].return_value = {"interphones": {"porte": ready(left=1000)}}
+    count = bridge["configure"].await_count
+    await advance(hass, freezer, 30)
+    assert bridge["configure"].await_count == count + 1
+    assert "reconnecter" not in bridge["configure"].await_args.args[1]
+
+    # A call still open in the bridge after HA restarted is closed, freeing the talk channel.
+    bridge["health"].return_value = {"interphones": {"porte": ready(call="ABCD")}}
+    await advance(hass, freezer, 30)
+    bridge["end_call"].assert_awaited_once_with("porte")
 
     bridge["health"].side_effect = BridgeError("Pont injoignable")
     await advance(hass, freezer, 30)
@@ -123,11 +204,46 @@ async def test_bridge_keeps_intercom_video_open(
     # A restarted bridge has forgotten the intercom: it gets the settings again.
     bridge["health"].side_effect = None
     bridge["health"].return_value = {"appels": [], "interphones": {}}
+    count = bridge["configure"].await_count
     await advance(hass, freezer, 30)
-    assert bridge["configure"].await_count == 2
+    assert bridge["configure"].await_count == count + 1
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     bridge["remove"].assert_awaited_once_with("porte")
+
+
+async def test_call_reopens_audio_in_restarted_bridge(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
+    bridge: dict[str, AsyncMock],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    bridge["health"].return_value = {"interphones": {"porte": ready()}}
+    livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
+    # The bridge restarted since the last check: it gets the intercom, then the call.
+    configured = bridge["configure"].await_count
+    restarted = [True]
+
+    async def start_call(*_args: object) -> None:
+        if restarted.pop() if restarted else False:
+            raise BridgeError("HTTP 409", 409)
+
+    bridge["start_call"].side_effect = start_call
+    await ring(hass)
+    assert bridge["configure"].await_count > configured
+    assert bridge["start_call"].await_count >= 2
+    key = entry.runtime_data.intercoms["porte"].call.key
+
+    # Restarted again during the call: the next check opens the audio once more.
+    count = bridge["start_call"].await_count
+    await advance(hass, freezer, 30)
+    assert bridge["start_call"].await_count == count + 1
+    assert bridge["start_call"].await_args.args[1]["appel"] == key
+
+    bridge["health"].return_value = {"interphones": {"porte": ready(call=key)}}
+    await advance(hass, freezer, 30)
+    assert bridge["start_call"].await_count == count + 1
 
 
 async def test_unanswered_call_is_missed(
@@ -168,15 +284,15 @@ async def test_buttons_ring_and_hang_up(
     state = hass.states.get(sensor)
     assert state.state == "idle"
     assert state.attributes["dernier_appel"]["resultat"] == "annule"
-    livekit["delete_room"].assert_awaited_once()
 
 
 async def test_unload_closes_active_call(
-    hass: HomeAssistant, entry: MockConfigEntry, livekit: dict[str, AsyncMock]
+    hass: HomeAssistant, entry: MockConfigEntry, bridge: dict[str, AsyncMock]
 ) -> None:
     await ring(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
-    livekit["delete_room"].assert_awaited_once()
+    bridge["end_call"].assert_awaited_once_with("porte")
+    bridge["remove"].assert_awaited_once_with("porte")
 
 
 async def test_join_over_websocket(
@@ -199,8 +315,9 @@ async def test_join_over_websocket(
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert result["url"] == SERVER["livekit_url"]
     assert claims["sub"].startswith(f"ha-{hass_admin_user.id}-")
-    assert claims["video"]["room"] == result["room"]
+    assert result["room"] == claims["video"]["room"] == ROOM
     assert claims["video"]["roomJoin"] is True
+    assert claims["exp"] - claims["nbf"] == JOIN_TOKEN_TTL
 
     await client.send_json_auto_id({"type": "toctoc/join", "intercom_id": "inconnu"})
     assert (await client.receive_json())["error"]["code"] == "not_found"
@@ -216,15 +333,18 @@ async def test_preview_watches_without_answering(
 ) -> None:
     sensor = entity_id(hass, "sensor", "call_state")
     client = await hass_ws_client(hass)
-    await ring(hass)
+    # The bridge is always in the room: the video can be watched with no call.
     await client.send_json_auto_id({"type": "toctoc/preview", "intercom_id": "porte"})
     result = (await client.receive_json())["result"]
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert result["bridge"] == BRIDGE_IDENTITY
-    assert claims["video"]["room"] == hass.states.get(sensor).attributes["salle"]
+    assert result["room"] == claims["video"]["room"] == ROOM
     assert claims["video"]["canPublish"] is False
     assert claims["video"]["canPublishData"] is False
     assert claims["video"]["hidden"] is True
+    assert claims["exp"] - claims["nbf"] == VIEWER_TOKEN_TTL
+
+    await ring(hass)
 
     livekit["list_participants"].return_value = [
         {"identity": BRIDGE_IDENTITY},
@@ -255,15 +375,17 @@ async def test_subscribe_follows_calls_for_non_admin(
     assert porte["id"] == "porte"
     assert porte["name"] == "Porte"
     assert porte["state"] == "idle"
-    assert porte["room"] is None
+    assert porte["room"] == ROOM
+    assert porte["call_id"] is None
     assert porte["video"] is True
 
     await ring(hass)
     [porte] = await intercoms()
     assert porte["state"] == "ringing"
-    assert porte["room"].startswith("toctoc-porte-")
+    assert porte["room"] == ROOM
+    assert porte["call_id"] == entry.runtime_data.intercoms["porte"].call.key
 
-    livekit["list_participants"].return_value = [{"identity": "ha-abc-1a2b3c", "name": "Mehdi"}]
+    livekit["list_participants"].return_value = [{"identity": joined(entry), "name": "Mehdi"}]
     await advance(hass, freezer, 3)
     [porte] = await intercoms()
     assert porte["state"] == "in_call"
@@ -292,10 +414,12 @@ async def test_join_service_returns_token_for_calling_user(
     assert claims["sub"].startswith(f"ha-{hass_read_only_user.id}-")
     meet = urlsplit(result["meet_url"])
     assert f"{meet.scheme}://{meet.netloc}{meet.path}" == "https://meet.livekit.io/custom"
-    assert parse_qs(meet.query) == {
-        "liveKitUrl": [SERVER["livekit_url"]],
-        "token": [result["token"]],
-    }
+    query = parse_qs(meet.query)
+    assert query["liveKitUrl"] == [SERVER["livekit_url"]]
+    # The link may be opened later than the window joins: its own, longer token.
+    meet_claims = jwt.decode(query["token"][0], SERVER["api_secret"], algorithms=["HS256"])
+    assert meet_claims["sub"].startswith(f"ha-{hass_read_only_user.id}-")
+    assert meet_claims["exp"] - meet_claims["nbf"] == MEET_TOKEN_TTL
 
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(

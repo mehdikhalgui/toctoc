@@ -28,7 +28,7 @@ async def async_setup_entry(
 
 
 class BridgeVideoSensor(IntercomEntity, SensorEntity):
-    """Whether the bridge holds the intercom's video ready for the next call."""
+    """Whether the bridge is in the intercom's room with its video, ready for the next call."""
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = BRIDGE_STATES
@@ -48,8 +48,12 @@ class BridgeVideoSensor(IntercomEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Why the video is not ready."""
-        return {"erreur": self.intercom.bridge_error}
+        """Why the video is not ready, and the bridge's permanent room."""
+        return {
+            "erreur": self.intercom.bridge_error,
+            "salle": self.intercom.room,
+            "etat_salle": self.intercom.bridge_room_state,
+        }
 
 
 class CallStateSensor(IntercomEntity, SensorEntity):
@@ -76,7 +80,8 @@ class CallStateSensor(IntercomEntity, SensorEntity):
         call = self.intercom.call
         return {
             "intercom_id": self.intercom.id,
-            "salle": call.room if call else None,
+            "salle": self.intercom.room if call else None,
+            "appel": call.key if call else None,
             "debut": call.started.isoformat() if call else None,
             "repondu_par": call.answered_by if call else None,
             "participants": list(call.participants) if call else [],

@@ -70,20 +70,25 @@ class LiveKitClient:
         name: str | None = None,
         *,
         viewer: bool = False,
+        sources: list[str] | None = None,
     ) -> str:
         """Create a token allowing a participant to join one room.
 
         A viewer only receives media, and is hidden from the other participants.
+        With sources, the participant may only publish those (camera, microphone...)
+        and sends no data messages.
         """
         grants: dict[str, Any] = {
             "roomJoin": True,
             "room": room,
             "canPublish": not viewer,
             "canSubscribe": True,
-            "canPublishData": not viewer,
+            "canPublishData": not viewer and sources is None,
         }
         if viewer:
             grants["hidden"] = True
+        if sources is not None:
+            grants["canPublishSources"] = sources
         return create_token(self.api_key, self.api_secret, identity, grants, ttl, name)
 
     async def _call(
@@ -119,6 +124,10 @@ class LiveKitClient:
         )
         return (data or {}).get("participants", [])
 
-    async def delete_room(self, room: str) -> None:
-        """Close a room and disconnect everyone in it."""
-        await self._call("DeleteRoom", {"roomCreate": True}, {"room": room})
+    async def remove_participant(self, room: str, identity: str) -> None:
+        """Disconnect one participant; one already gone is not an error."""
+        await self._call(
+            "RemoveParticipant",
+            {"roomAdmin": True, "room": room},
+            {"room": room, "identity": identity},
+        )

@@ -2,19 +2,22 @@
 
 Intégration Home Assistant qui transforme une sonnette en interphone : un appui crée un appel LiveKit, le pont y fait entrer la sonnette (image, son et haut-parleur) et chaque utilisateur HA peut rejoindre l'appel avec un jeton temporaire.
 
-> **État : version 0.5.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)) ; HA lui envoie le flux vidéo de chaque interphone et vérifie toutes les 30 s qu'il le garde ouvert. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
+> **État : version 0.6.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)) ; HA lui envoie la configuration de chaque interphone, le pont rejoint la salle LiveKit permanente de l'interphone et y publie la vidéo en continu. HA vérifie toutes les 30 s qu'il y est encore. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement
 
 ```text
-Déclencheur (sonnette) -> TocToc crée la salle -> pont : sonnette <-> LiveKit
-Utilisateur HA -> toctoc.join -> jeton temporaire -> rejoint la salle LiveKit
+Pont -> salle permanente toctoc-<interphone>-<id> (vidéo en continu)
+Déclencheur (sonnette) -> TocToc -> pont : ouvre l'audio de la sonnette pour l'appel
+Utilisateur HA -> toctoc.join -> jeton temporaire -> rejoint la salle permanente
 ```
 
+Chaque interphone a une salle LiveKit fixe, `toctoc-<interphone>-<4 premiers caractères de l'id>`, où le pont reste en permanence. L'aperçu, la fenêtre d'appel et **Voir la vidéo** s'y connectent d'avance (connexion invisible, sans recevoir la vidéo tant qu'elle n'est pas affichée, fermée 30 s après que la page passe en arrière-plan) : l'image apparaît en 0,2 à 0,3 s au lieu de 0,8 à 0,9 s en 0.5.0. Aucune salle n'est créée ni supprimée par appel.
+
 1. Le **déclencheur** change d'état : passage à « on » pour un capteur, nouvel appui pour une entité `event`, `button` ou `input_button`. Le bouton **Sonner** fait la même chose.
-2. TocToc passe à l'état **Sonnerie**, choisit une salle `toctoc-<interphone>-<date>` et demande au pont de la rejoindre. Un nouvel appui pendant la sonnerie garde le même appel, fait sonner à nouveau partout (téléphones, et pages où l'on avait refusé) et relance le délai sans réponse. Une fois l'appel pris, les appuis sont ignorés.
-3. Il interroge LiveKit toutes les 2 secondes. Le premier participant autre que le pont fait passer l'interphone à l'état **En communication**.
-4. L'appel se termine quand le dernier participant part, avec **Raccrocher**, après 2 heures, ou s'il n'y a pas de réponse dans le délai configuré (appel **manqué**). La salle LiveKit est alors supprimée.
+2. TocToc passe à l'état **Sonnerie**, attribue un identifiant d'appel et demande au pont d'ouvrir l'audio (écoute de la sonnette et canal de parole `sonnette_brut`, libre le reste du temps). Un nouvel appui pendant la sonnerie garde le même appel, fait sonner à nouveau partout (téléphones, et pages où l'on avait refusé) et relance le délai sans réponse. Une fois l'appel pris, les appuis sont ignorés.
+3. Il interroge LiveKit toutes les 2 secondes. Le premier participant entré avec un jeton de cet appel fait passer l'interphone à l'état **En communication**.
+4. L'appel se termine quand le dernier participant part, avec **Raccrocher**, après 2 heures, ou s'il n'y a pas de réponse dans le délai configuré (appel **manqué**). Le pont ferme alors l'audio et HA retire les participants de l'appel ; le pont et la vidéo restent dans la salle.
 
 Après un redémarrage de HA, l'interphone revient à l'état inactif.
 
@@ -93,8 +96,8 @@ Chaque interphone est un appareil avec :
 
 | Entité | Rôle |
 |---|---|
-| Capteur **État de l'appel** | `idle`, `ringing` ou `in_call`. Attributs : salle, début, qui a répondu, participants, dernier appel |
-| Capteur **Vidéo du pont** (diagnostic, seulement avec un pont et un flux vidéo) | `ready`, `connecting`, `error` ou `unreachable` : état du flux vidéo que le pont garde ouvert pour que l'image s'affiche dès la sonnerie. Attribut `erreur` |
+| Capteur **État de l'appel** | `idle`, `ringing` ou `in_call`. Attributs : salle (pendant un appel), appel (identifiant), début, qui a répondu, participants, dernier appel |
+| Capteur **Vidéo du pont** (diagnostic, seulement avec un pont et un flux vidéo) | `ready`, `connecting`, `error` ou `unreachable` : état du flux vidéo et de la salle permanente du pont. Attributs `erreur`, `salle`, `etat_salle` (`connecte`, `connexion`, `erreur`) |
 | Événement **Appel** | `appel_demarre`, `appel_repondu`, `appel_termine`, `appel_manque` ou `appel_refuse` (toutes les personnes prévenues ont refusé) |
 | Bouton **Sonner** | Démarre un appel comme le déclencheur |
 | Bouton **Raccrocher** | Termine l'appel en cours |
@@ -103,7 +106,9 @@ Les automatisations (notifications, lumière…) peuvent utiliser l'entité **Ap
 
 ## Rejoindre un appel
 
-Pendant un appel, la notification permet de répondre directement. On peut aussi, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url`, `token` et `meet_url`. `meet_url` est un lien [LiveKit Meet](https://meet.livekit.io) prêt à ouvrir : il contient déjà l'URL et le jeton, il suffit de le copier dans le navigateur. LiveKit Meet est un site tiers qui reçoit le jeton. Le jeton est valable 10 minutes, pour cette salle uniquement, et porte l'identité de l'utilisateur HA suivie d'un suffixe par appareil (`ha-<id>-<suffixe>`), pour qu'une même personne puisse être connectée sur deux appareils. Il faut rejoindre la salle avant la fin du délai de sonnerie ; sinon l'appel est classé « manqué » et la salle est fermée. L'interface utilise les commandes WebSocket `toctoc/join` (jeton), `toctoc/preview` (jeton d'aperçu : identité `apercu-<id>-<suffixe>`, réception seule, invisible des autres participants ; HA ne le compte pas comme une réponse) et `toctoc/subscribe` (état des interphones en direct) et `toctoc/decline` (refus de l'utilisateur connecté).
+Pendant un appel, la notification permet de répondre directement. On peut aussi, dans **Outils → Actions**, exécuter `toctoc.join` avec le capteur **État de l'appel** de l'interphone. La réponse contient `url`, `token` et `meet_url`. `meet_url` est un lien [LiveKit Meet](https://meet.livekit.io) prêt à ouvrir : il contient déjà l'URL et le jeton, il suffit de le copier dans le navigateur. LiveKit Meet est un site tiers qui reçoit le jeton. Le jeton `meet_url` est valable 10 minutes, celui de l'interface 2 minutes (il ne sert qu'à entrer), pour la salle de l'interphone uniquement, et porte l'identité de l'utilisateur HA suivie d'un suffixe par appareil (`ha-<id>-<suffixe>`), pour qu'une même personne puisse être connectée sur deux appareils. Seules les identités émises pour l'appel en cours comptent comme une réponse. Il faut rejoindre la salle avant la fin du délai de sonnerie ; sinon l'appel est classé « manqué ». L'interface utilise les commandes WebSocket `toctoc/join` (jeton), `toctoc/preview` (jeton d'aperçu de 2 minutes, aussi au repos : identité `apercu-<id>-<suffixe>`, réception seule, invisible des autres participants ; HA ne le compte pas comme une réponse) et `toctoc/subscribe` (état des interphones en direct) et `toctoc/decline` (refus de l'utilisateur connecté).
+
+Sécurité de la salle permanente (le serveur LiveKit est sur un VPS public) : le pont ne publie aucun son hors appel et son jeton se limite à la caméra et au micro dans cette salle ; les participants `ha-*` sont retirés à la fin de chaque appel et, au repos, à chaque vérification (30 s). Un spectateur d'aperçu est un utilisateur HA authentifié ; pendant un appel il pourrait techniquement recevoir aussi le son.
 
 Les comptes système ou désactivés n'obtiennent pas de jeton. Le secret API LiveKit reste dans HA.
 

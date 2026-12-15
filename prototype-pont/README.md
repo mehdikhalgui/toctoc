@@ -20,7 +20,7 @@ LiveKit relaie les pistes audio/vidéo entre les membres d'une **salle** ; il ne
 5. Il envoie ce mélange par une troisième connexion WebRTC vers le canal de parole de `sonnette_brut`. go2rtc assure ensuite la liaison avec le haut-parleur de la sonnette.
 6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit, ainsi que les flux vidéo permanents. Il ne supprime pas le serveur ni sa configuration. Un seul Ctrl+C suffit (arrêt mesuré en 0,2 s environ, au repos comme pendant un appel) : en mode `--serve`, si la fermeture reste bloquée, le pont s'arrête de force au bout de 10 s (`Arrêt bloqué depuis 10 s : fermeture forcée`). Pendant une sélection de texte dans le terminal, Ctrl+C copie le texte au lieu d'arrêter le pont.
 
-En mode `--serve`, la fin d'un appel n'arrête pas le pont : `Appel … : terminé, salle LiveKit quittée et flux audio fermés (pont toujours prêt)` signifie que le pont a quitté la salle de l'appel et fermé les flux audio (écoute `sonnette` et parole `sonnette_brut`, libérée pour la sonnette). Le service et le flux vidéo restent ouverts pour l'appel suivant. Seul Ctrl+C affiche `Service pont arrêté`.
+En mode `--serve`, la fin d'un appel n'arrête pas le pont : `Appel … : flux audio fermés (pont toujours dans la salle)` signifie que le pont a fermé les flux audio (écoute `sonnette` et parole `sonnette_brut`, libérée pour la sonnette). Il reste dans la salle permanente de l'interphone avec la vidéo, prêt pour l'appel suivant. Seul Ctrl+C affiche `Service pont arrêté`.
 
 ```text
 Sonnette -> Frigate/go2rtc -> pont sur le PC -> LiveKit -> participants
@@ -140,11 +140,19 @@ New-NetFirewallRule -DisplayName "TocToc pont" -Direction Inbound -Protocol TCP 
 
 | Requête (avec `Authorization: Bearer <secret>`) | Effet |
 |---|---|
-| `PUT /interphones/{id}` | Garde ouvert en permanence le flux vidéo (`go2rtc_url`, `video_stream`) de l'interphone. Répond 201 si le flux est (ré)ouvert, 200 s'il était déjà configuré ainsi |
-| `DELETE /interphones/{id}` | Ferme le flux vidéo permanent de l'interphone |
-| `POST /appels` | Rejoint la salle indiquée et relie la sonnette. Un nouvel appel sur le même canal de parole remplace le précédent |
-| `DELETE /appels/{salle}` | Quitte la salle et libère le canal de parole |
-| `GET /sante` | Liste les appels en cours et l'état du flux vidéo de chaque interphone (`connexion`, `pret`, `erreur`) |
+| `PUT /interphones/{id}` | Garde ouvert en permanence le flux vidéo (`go2rtc_url`, `video_stream`) et rejoint la salle permanente de l'interphone (`url`, `salle`, `jeton`), où la vidéo est publiée en continu. Répond 201 si la configuration change, 200 sinon ; `reconnecter: true` force une nouvelle connexion à la salle. Un nouveau jeton pour la même salle est simplement gardé pour la prochaine reconnexion |
+| `DELETE /interphones/{id}` | Quitte la salle permanente et ferme le flux vidéo |
+| `PUT /interphones/{id}/appel` | Début d'appel (`appel`, `audio_stream`, `talk_stream`) : ouvre l'écoute de la sonnette, la publie dans la salle et ouvre le canal de parole. 409 si l'interphone n'est pas configuré |
+| `DELETE /interphones/{id}/appel` | Fin d'appel : ferme les flux audio et libère le canal de parole ; le pont reste dans la salle |
+| `GET /sante` | État de chaque interphone : flux vidéo (`connexion`, `pret`, `erreur`), `salle` (`nom`, `etat` `connexion`/`connecte`/`erreur`, `erreur`, `jeton_restant` en s) et `appel` en cours |
+
+### Salle permanente (0.6.0)
+
+Chaque interphone a une salle LiveKit fixe `toctoc-<interphone>-<4 caractères de l'id>`. Le pont la rejoint dès la configuration et n'en sort plus : si LiveKit coupe, il se reconnecte seul (nouvel essai après 1 à 30 s), et HA vérifie toutes les 30 s qu'il y est encore (sinon `reconnecter`). Le flux vidéo n'est envoyé à LiveKit que si quelqu'un le regarde (dynacast) : au repos sans spectateur, environ 2 % d'un cœur.
+
+L'audio n'existe que pendant un appel : en dehors, le pont ne publie aucun son et `sonnette_brut` reste libre pour la sonnette. Son jeton ne permet de publier que caméra et micro dans cette seule salle, sans messages de données ; il dure 1 h et HA le renouvelle à mi-vie.
+
+Ctrl+C quitte la salle et arrête le service en moins de 0,5 s (code 0).
 
 Les flux go2rtc sont envoyés par HA ; les options `--frigate-url` et `--*-stream` ne servent qu'au mode manuel.
 

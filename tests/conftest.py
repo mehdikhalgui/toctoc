@@ -55,9 +55,9 @@ def livekit() -> Generator[dict[str, AsyncMock]]:
     with (
         patch(f"{base}.list_rooms", AsyncMock(return_value=[])) as rooms,
         patch(f"{base}.list_participants", AsyncMock(return_value=[])) as participants,
-        patch(f"{base}.delete_room", AsyncMock()) as delete,
+        patch(f"{base}.remove_participant", AsyncMock()) as remove,
     ):
-        yield {"list_rooms": rooms, "list_participants": participants, "delete_room": delete}
+        yield {"list_rooms": rooms, "list_participants": participants, "remove_participant": remove}
 
 
 @pytest.fixture
@@ -65,13 +65,22 @@ def bridge() -> Generator[dict[str, AsyncMock]]:
     """Fake bridge service."""
     base = "custom_components.toctoc.bridge.BridgeClient"
     with (
-        patch(f"{base}.start", AsyncMock()) as start,
-        patch(f"{base}.stop", AsyncMock()) as stop,
+        patch(f"{base}.start_call", AsyncMock()) as start_call,
+        patch(f"{base}.end_call", AsyncMock()) as end_call,
         patch(f"{base}.health", AsyncMock(return_value={"appels": [], "interphones": {}})) as health,
-        patch(f"{base}.configure", AsyncMock(return_value={"etat": "connexion"})) as configure,
+        patch(
+            f"{base}.configure",
+            AsyncMock(return_value={"etat": "connexion", "salle": {"etat": "connexion"}}),
+        ) as configure,
         patch(f"{base}.remove", AsyncMock()) as remove,
     ):
-        yield {"start": start, "stop": stop, "health": health, "configure": configure, "remove": remove}
+        yield {
+            "start_call": start_call,
+            "end_call": end_call,
+            "health": health,
+            "configure": configure,
+            "remove": remove,
+        }
 
 
 @pytest.fixture
@@ -105,7 +114,8 @@ async def entry(
     )
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
-    await hass.async_block_till_done()
+    # Includes the first bridge check.
+    await hass.async_block_till_done(wait_background_tasks=True)
     yield config_entry
     if config_entry.state is ConfigEntryState.LOADED:
         await hass.config_entries.async_unload(config_entry.entry_id)

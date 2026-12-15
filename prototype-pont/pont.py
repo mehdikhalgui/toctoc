@@ -1,6 +1,8 @@
 import argparse
 import asyncio
+import base64
 import hmac
+import json
 import logging
 import os
 import struct
@@ -24,6 +26,11 @@ CONNECT_TIMEOUT = 15
 CLOSE_TIMEOUT = 3
 STOP_WAIT = 5
 SHUTDOWN_WAIT = 10
+# Ctrl+C : au-delà, la fermeture LiveKit est abandonnée et le processus s'arrête aussitôt.
+SHUTDOWN_GRACE = 0.4
+# Salle permanente : attente entre deux essais de connexion, et durée maximale d'un appel.
+ROOM_RETRY = (1, 2, 5, 10, 30)
+MAX_CALL = 2 * 3600
 # Flux vidéo permanent : silence toléré avant de se reconnecter, et attente entre deux essais.
 FEED_STALL = 10
 FEED_RETRY = (1, 2, 5, 10, 30)
@@ -581,13 +588,15 @@ async def connect_go2rtc(session, base_url, stream, on_track=None, outgoing=None
         raise
 
 
-async def publish_camera_audio(track, room, room_ready):
+async def publish_camera_audio(track, room, room_ready, published=None):
     source = rtc.AudioSource(RATE, 1, queue_size_ms=100)
     await room_ready.wait()
     local = rtc.LocalAudioTrack.create_audio_track("sonnette-audio", source)
-    await room.local_participant.publish_track(
+    publication = await room.local_participant.publish_track(
         local, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
     )
+    if published is not None:
+        published.append(publication)
     resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
     LOG.info("Audio de la sonnette publié dans LiveKit")
     level = Level("sonnette")
@@ -805,23 +814,408 @@ async def run(args):
         )
 
 
-CALL_FIELDS = ("room", "token", "livekit_url", "go2rtc_url", "video_stream", "audio_stream", "talk_stream")
+def token_expiry(token):
+    """Expiration (horloge Unix) d'un jeton LiveKit, lue sans vérifier la signature."""
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return float(claims["exp"])
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
-FEED_FIELDS = ("go2rtc_url", "video_stream")
+def subscribe_microphones(room, subscribed):
+    """Abonne (ou désabonne) le pont aux micros publiés dans la salle."""
+    for participant in room.remote_participants.values():
+        for publication in participant.track_publications.values():
+            if publication.kind == rtc.TrackKind.KIND_AUDIO:
+                publication.set_subscribed(subscribed)
 
 
-def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
-    """Service HTTP piloté par l'intégration Home Assistant."""
-    calls = {}
-    feeds = {}
+def exit_now():
+    """Arrêt immédiat et propre : une connexion LiveKit en cours ne peut pas être abandonnée."""
+    LOG.info("Service pont arrêté")
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    os._exit(0)
+
+
+class CallAudio:
+    """Flux audio d'un appel dans la salle permanente : son de la sonnette et canal de parole.
+
+    Ils ne sont ouverts que pendant l'appel : en dehors, le canal de parole reste libre pour la sonnette.
+    """
+
+    def __init__(self, session, room, call):
+        self.session = session
+        self.room = room
+        self.call = call
+        self.mixer = MixerTrack()
+        self.receivers = {}
+
+    def add_microphone(self, track, publication, participant):
+        if track.kind == rtc.TrackKind.KIND_AUDIO and publication.sid not in self.receivers:
+            LOG.info("Micro reçu : %s", participant.identity)
+            self.receivers[publication.sid] = asyncio.create_task(
+                receive_participant(track, publication.sid, self.mixer, participant.identity)
+            )
+
+    def remove_microphone(self, publication):
+        task = self.receivers.pop(publication.sid, None)
+        if task:
+            task.cancel()
+
+    async def run(self):
+        call = self.call
+        tasks = set()
+        connections = []
+        published = []
+        ready = asyncio.Event()
+        ready.set()
+
+        async def open_connection(stream, **options):
+            pc, ws, reader = await connect_go2rtc(self.session, call["go2rtc_url"], stream, **options)
+            connections.append((pc, ws, reader))
+            tasks.add(reader)
+
+        def on_camera_track(track):
+            if track.kind == "audio":
+                tasks.add(asyncio.create_task(publish_camera_audio(track, self.room, ready, published)))
+
+        opening = [
+            asyncio.create_task(open_connection(call["talk_stream"], outgoing=self.mixer)),
+            asyncio.create_task(
+                open_connection(call["audio_stream"], on_track=on_camera_track, kinds=("audio",))
+            ),
+        ]
+        try:
+            subscribe_microphones(self.room, True)
+            await asyncio.gather(*opening)
+            LOG.info("Appel %s : flux audio ouverts (sonnette et canal de parole)", call["appel"])
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                await task
+            raise ConnectionError("un flux audio s'est arrêté")
+        finally:
+            for task in opening:
+                task.cancel()
+            # Une connexion qui aboutit malgré tout rejoint la liste à fermer ci-dessous.
+            await asyncio.wait(opening, timeout=CLOSE_TIMEOUT)
+            for task in [*tasks, *self.receivers.values()]:
+                task.cancel()
+            for pc, ws, _ in connections:
+                await ws.close()
+                await pc.close()
+            pending = {*tasks, *self.receivers.values()}
+            if pending:
+                await asyncio.wait(pending, timeout=CLOSE_TIMEOUT)
+            if self.room.isconnected():
+                subscribe_microphones(self.room, False)
+                for publication in published:
+                    try:
+                        await asyncio.wait_for(
+                            self.room.local_participant.unpublish_track(publication.sid), CLOSE_TIMEOUT
+                        )
+                    except Exception as exc:  # La salle a pu se fermer entre-temps.
+                        LOG.info("Audio de la sonnette non retiré de LiveKit : %s", exc)
+
+
+class IntercomRoom:
+    """Salle LiveKit permanente d'un interphone : le pont y reste et y publie la vidéo en continu.
+
+    La connexion se rétablit toute seule (avec le jeton le plus récent, envoyé par HA ou rafraîchi
+    par LiveKit). Les flux audio ne s'ouvrent que pendant un appel.
+    """
+
+    def __init__(self, session, intercom, feed, livekit_url, name, token):
+        self.session = session
+        self.intercom = intercom
+        self.feed = feed
+        self.livekit_url = livekit_url
+        self.name = name
+        self.token = token
+        self.state = "connexion"
+        self.error = None
+        self.room = None
+        self.connecting = None
+        self.call = None
+        self.call_task = None
+        self.call_audio = None
+        self.call_timer = None
+        self.stopping = False
+        self.wake = asyncio.Event()
+        self.restart = asyncio.Event()
+        self.task = None
+
+    def start(self):
+        self.task = asyncio.create_task(self._run(), name=f"salle-{self.name}")
+        return self
+
+    async def close(self, timeout=CLOSE_TIMEOUT):
+        self.call = None
+        if self.call_timer:
+            self.call_timer.cancel()
+        if self.task:
+            self.task.cancel()
+            await asyncio.wait({self.task}, timeout=timeout)
+
+    @property
+    def busy(self):
+        """Une connexion à LiveKit est en cours : elle ne peut pas être abandonnée."""
+        return self.connecting is not None and not self.connecting.done()
+
+    def matches(self, livekit_url, name):
+        return (self.livekit_url, self.name) == (livekit_url, name)
+
+    def set_token(self, token):
+        self.token = token
+        self.wake.set()
+
+    def reconnect(self):
+        """Quitte la salle puis la rejoint (HA ne voit pas le pont dans la salle)."""
+        self.restart.set()
+        self.wake.set()
+
+    def best_token(self):
+        tokens = [self.token]
+        refreshed = getattr(self.room, "_token", None)
+        if refreshed:
+            tokens.append(refreshed)
+        return max(tokens, key=lambda token: token_expiry(token) or 0)
+
+    def token_left(self):
+        expiry = token_expiry(self.best_token())
+        return None if expiry is None else expiry - time.time()
+
+    def status(self):
+        left = self.token_left()
+        return {
+            "nom": self.name,
+            "etat": self.state,
+            "erreur": self.error,
+            "jeton_restant": None if left is None else max(0, round(left)),
+        }
+
+    @property
+    def call_id(self):
+        return self.call["appel"] if self.call else None
+
+    def start_call(self, call):
+        """Ouvre les flux audio de l'appel, dès que la salle est connectée."""
+        previous = self.call_task
+        if previous:
+            previous.cancel()
+        if self.call_timer:
+            self.call_timer.cancel()
+        self.call = call
+        self.call_timer = asyncio.get_running_loop().call_later(MAX_CALL, self._expire, call)
+        if self.room and self.state == "connecte":
+            self._run_call(self.room, previous)
+
+    async def stop_call(self):
+        """Ferme les flux audio de l'appel ; le pont reste dans la salle."""
+        had_call = self.call is not None
+        self.call = None
+        if self.call_timer:
+            self.call_timer.cancel()
+            self.call_timer = None
+        task = self.call_task
+        if task:
+            task.cancel()
+            # HA abandonne au bout de 10 s : la fin de la fermeture continue en arrière-plan.
+            await asyncio.wait({task}, timeout=STOP_WAIT)
+        return had_call
+
+    def _expire(self, call):
+        if self.call is call:
+            LOG.warning("Appel %s : durée maximale atteinte, flux audio fermés", call["appel"])
+            asyncio.create_task(self.stop_call())
+
+    def _run_call(self, room, previous=None):
+        self.call_task = asyncio.create_task(self._call_loop(room, self.call, previous))
+
+    async def _call_loop(self, room, call, previous):
+        if previous:
+            # Le canal de parole n'accepte qu'une connexion : l'ancienne se ferme d'abord.
+            await asyncio.wait({previous}, timeout=STOP_WAIT)
+        attempt = 0
+        try:
+            while self.call is call:
+                self.call_audio = CallAudio(self.session, room, call)
+                try:
+                    await self.call_audio.run()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    delay = ROOM_RETRY[min(attempt, len(ROOM_RETRY) - 1)]
+                    attempt += 1
+                    LOG.warning(
+                        "Appel %s : flux audio interrompus (%s) : nouvel essai dans %s s",
+                        call["appel"], str(exc) or type(exc).__name__, delay,
+                    )
+                    await asyncio.sleep(delay)
+                finally:
+                    self.call_audio = None
+        finally:
+            if self.stopping:
+                after = "arrêt du service"
+            elif self.call is call:
+                after = "reprise dès le retour de la salle"
+            else:
+                after = "pont toujours dans la salle"
+            LOG.info("Appel %s : flux audio fermés (%s)", call["appel"], after)
+
+    def _set(self, state, error=None):
+        self.state, self.error = state, error
+
+    async def _run(self):
+        attempt = 0
+        while True:
+            left = self.token_left()
+            if left is None or left <= 0:
+                problem = "jeton LiveKit expiré : en attente de Home Assistant"
+                if self.error != problem:
+                    LOG.warning("Salle %s : %s", self.name, problem)
+                self._set("erreur", problem)
+                self.wake.clear()
+                await self.wake.wait()
+                continue
+            self.wake.clear()
+            connected = False
+            try:
+                connected = await self._session()
+                problem = "salle LiveKit quittée"
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                problem = str(exc) or type(exc).__name__
+            if self.restart.is_set():
+                self.restart.clear()
+                LOG.info("Salle %s : le pont la quitte pour la rejoindre", self.name)
+                continue
+            if connected:
+                attempt = 0
+            delay = ROOM_RETRY[min(attempt, len(ROOM_RETRY) - 1)]
+            attempt += 1
+            if self.state != "erreur" or problem != self.error:
+                LOG.warning("Salle %s indisponible (%s) : nouvel essai dans %s s", self.name, problem, delay)
+            self._set("erreur", problem)
+            # Un nouveau jeton envoyé par HA relance l'essai sans attendre.
+            try:
+                await asyncio.wait_for(self.wake.wait(), delay)
+            except TimeoutError:
+                pass
+
+    async def _session(self):
+        """Une connexion à la salle, jusqu'à sa perte. Retourne True si elle a abouti."""
+        room = rtc.Room()
+        lost = asyncio.Event()
+        reasons = []
+
+        @room.on("disconnected")
+        def disconnected(reason):
+            try:
+                reasons.append(rtc.DisconnectReason.Name(reason))
+            except (TypeError, ValueError):
+                reasons.append(str(reason))
+            lost.set()
+
+        @room.on("reconnecting")
+        def reconnecting():
+            LOG.warning("Salle %s : liaison LiveKit perdue, reconnexion en cours", self.name)
+            self._set("connexion", "reconnexion à LiveKit")
+
+        @room.on("reconnected")
+        def reconnected():
+            LOG.info("Salle %s : liaison LiveKit rétablie", self.name)
+            self._set("connecte")
+
+        @room.on("track_published")
+        def published(publication, participant):
+            if self.call_audio and publication.kind == rtc.TrackKind.KIND_AUDIO:
+                publication.set_subscribed(True)
+
+        @room.on("track_subscribed")
+        def subscribed(track, publication, participant):
+            if self.call_audio:
+                self.call_audio.add_microphone(track, publication, participant)
+
+        @room.on("track_unsubscribed")
+        def unsubscribed(track, publication, participant):
+            if self.call_audio:
+                self.call_audio.remove_microphone(publication)
+
+        self._set("connexion")
+        self.room = room
+        video = None
+        # LiveKit arrête tout le processus si une connexion est abandonnée en cours de route.
+        self.connecting = asyncio.create_task(room.connect(
+            self.livekit_url,
+            self.best_token(),
+            rtc.RoomOptions(auto_subscribe=False, dynacast=True, connect_timeout=CONNECT_TIMEOUT),
+        ))
+        try:
+            await asyncio.shield(self.connecting)
+            self._set("connecte")
+            LOG.info("Interphone %s : pont connecté à la salle %s, vidéo publiée en continu", self.intercom, self.name)
+            video = asyncio.create_task(self._publish_video(room))
+            if self.call:
+                self._run_call(room)
+            waiters = {video, asyncio.create_task(lost.wait()), asyncio.create_task(self.restart.wait())}
+            try:
+                done, _ = await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for waiter in waiters - {video}:
+                    waiter.cancel()
+            if video in done:
+                await video
+                raise RuntimeError("publication vidéo arrêtée")
+            if lost.is_set():
+                raise ConnectionError(f"déconnecté de LiveKit ({', '.join(reasons)})")
+            return True
+        finally:
+            tasks = {task for task in (video, self.call_task) if task and not task.done()}
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.wait(tasks, timeout=CLOSE_TIMEOUT)
+            if self.connecting:
+                await finish(self.connecting)
+            try:
+                await asyncio.wait_for(room.disconnect(), CLOSE_TIMEOUT)
+            except TimeoutError:
+                LOG.warning("Déconnexion LiveKit trop longue : abandonnée")
+            except Exception as exc:
+                LOG.info("Déconnexion LiveKit : %s", exc)
+            if self.room is room:
+                self.room = None
+            if self.state == "connecte":
+                self._set("connexion")
+
+    async def _publish_video(self, room):
+        subscription = self.feed.subscribe()
+        try:
+            await _publish_recoded(subscription, room)
+        finally:
+            self.feed.unsubscribe(subscription)
+
+
+INTERCOM_FIELDS = ("go2rtc_url", "video_stream", "livekit_url", "room", "token")
+CALL_FIELDS = ("appel", "audio_stream", "talk_stream")
+
+
+def create_app(secret, session, room_factory=IntercomRoom, feed_factory=VideoFeed, exit=exit_now):
+    """Service HTTP piloté par l'intégration Home Assistant.
+
+    Chaque interphone a un flux vidéo toujours ouvert et une salle LiveKit permanente ; un appel
+    n'ouvre que les flux audio.
+    """
+    intercoms = {}
     stopping = False
 
-    def open_feed(intercom, base_url, stream):
-        feed = feed_factory(session, base_url, stream).start()
-        feeds[intercom] = feed
-        LOG.info("Interphone %s : flux vidéo %s maintenu ouvert", intercom, stream)
-        return feed
+    def required(data, fields):
+        if not all(isinstance(data.get(name), str) and data[name] for name in fields):
+            raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(fields)}")
 
     async def read_json(request):
         try:
@@ -832,24 +1226,76 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
             raise web.HTTPBadRequest(text="Objet JSON attendu")
         return data
 
+    def status(intercom):
+        entry = intercoms[intercom]
+        return {**entry["feed"].status(), "salle": entry["room"].status(), "appel": entry["room"].call_id}
+
+    async def close_intercom(intercom):
+        entry = intercoms.pop(intercom)
+        await asyncio.gather(entry["room"].close(), entry["feed"].close())
+
     async def configure(request):
         intercom = request.match_info["intercom"]
         data = await read_json(request)
-        if not all(isinstance(data.get(name), str) and data[name] for name in FEED_FIELDS):
-            raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(FEED_FIELDS)}")
-        feed = feeds.get(intercom)
-        if feed and feed.matches(data["go2rtc_url"], data["video_stream"]):
-            return web.json_response(feed.status())
-        if feed:
-            await feed.close()
-        feed = open_feed(intercom, data["go2rtc_url"], data["video_stream"])
-        return web.json_response(feed.status(), status=201)
+        required(data, INTERCOM_FIELDS)
+        entry = intercoms.get(intercom)
+        if (
+            entry
+            and entry["feed"].matches(data["go2rtc_url"], data["video_stream"])
+            and entry["room"].matches(data["livekit_url"], data["room"])
+        ):
+            entry["room"].set_token(data["token"])
+            if data.get("reconnecter") is True:
+                entry["room"].reconnect()
+            return web.json_response(status(intercom))
+        if entry:
+            await close_intercom(intercom)
+        feed = feed_factory(session, data["go2rtc_url"], data["video_stream"]).start()
+        room = room_factory(session, intercom, feed, data["livekit_url"], data["room"], data["token"]).start()
+        intercoms[intercom] = {"feed": feed, "room": room}
+        LOG.info("Interphone %s : flux vidéo %s maintenu ouvert", intercom, data["video_stream"])
+        LOG.info("Interphone %s : le pont rejoint la salle permanente %s", intercom, data["room"])
+        return web.json_response(status(intercom), status=201)
 
     async def remove(request):
-        feed = feeds.pop(request.match_info["intercom"], None)
-        if not feed:
+        intercom = request.match_info["intercom"]
+        if intercom not in intercoms:
             raise web.HTTPNotFound()
-        await feed.close()
+        await close_intercom(intercom)
+        LOG.info("Interphone %s : salle quittée et flux vidéo fermé", intercom)
+        return web.Response(status=204)
+
+    async def start_call(request):
+        intercom = request.match_info["intercom"]
+        data = await read_json(request)
+        required(data, CALL_FIELDS)
+        entry = intercoms.get(intercom)
+        if entry is None:
+            raise web.HTTPConflict(text="Interphone non configuré")
+        room = entry["room"]
+        if room.call_id == data["appel"]:
+            return web.json_response({"appel": data["appel"], "status": "deja_actif"})
+        speaker = (entry["feed"].base_url, data["talk_stream"])
+        for other, other_entry in list(intercoms.items()):
+            other_room = other_entry["room"]
+            if other != intercom and other_room.call and (
+                other_room.call["go2rtc_url"], other_room.call["talk_stream"]
+            ) == speaker:
+                LOG.info("Canal de parole déjà utilisé par %s : ancien appel arrêté", other_room.call_id)
+                await other_room.stop_call()
+        room.start_call({
+            "appel": data["appel"],
+            "go2rtc_url": entry["feed"].base_url,
+            "audio_stream": data["audio_stream"],
+            "talk_stream": data["talk_stream"],
+        })
+        LOG.info("Appel %s : ouverture des flux audio dans la salle %s", data["appel"], room.name)
+        return web.json_response({"appel": data["appel"], "status": "demarre"}, status=201)
+
+    async def stop_call(request):
+        entry = intercoms.get(request.match_info["intercom"])
+        if not entry or not await entry["room"].stop_call():
+            raise web.HTTPNotFound()
         return web.Response(status=204)
 
     @web.middleware
@@ -859,82 +1305,28 @@ def create_app(secret, session, bridge=run_bridge, feed_factory=VideoFeed):
             raise web.HTTPUnauthorized()
         return await handler(request)
 
-    async def stop_call(room):
-        entry = calls.pop(room, None)
-        if entry:
-            entry["task"].cancel()
-            # HA abandonne au bout de 10 s : la fin de la fermeture continue en arrière-plan.
-            await asyncio.wait({entry["task"]}, timeout=STOP_WAIT)
-        return entry is not None
-
-    def finished(room, task):
-        if calls.get(room, {}).get("task") is task:
-            calls.pop(room)
-        after = "arrêt du service" if stopping else "pont toujours prêt"
-        if task.cancelled():
-            LOG.info("Appel %s : terminé, salle LiveKit quittée et flux audio fermés (%s)", room, after)
-        elif task.exception():
-            LOG.info(
-                "Appel %s : interrompu (%s), salle LiveKit quittée et flux audio fermés (%s)",
-                room, task.exception(), after,
-            )
-
-    async def start(request):
-        data = await read_json(request)
-        if not all(isinstance(data.get(name), str) and data[name] for name in CALL_FIELDS):
-            raise web.HTTPBadRequest(text=f"Champs obligatoires : {', '.join(CALL_FIELDS)}")
-        room = data["room"]
-        if room in calls:
-            return web.json_response({"room": room, "status": "deja_actif"})
-        speaker = (data["go2rtc_url"], data["talk_stream"])
-        for other, entry in list(calls.items()):
-            if entry["speaker"] == speaker:
-                LOG.info("Canal de parole déjà utilisé par %s : ancien appel arrêté", other)
-                await stop_call(other)
-        intercom = data.get("interphone")
-        feed = feeds.get(intercom) if isinstance(intercom, str) else None
-        if feed and not feed.matches(data["go2rtc_url"], data["video_stream"]):
-            feed = None
-        task = asyncio.create_task(
-            bridge(
-                session,
-                livekit_url=data["livekit_url"],
-                token=data["token"],
-                frigate_url=data["go2rtc_url"],
-                video_stream=data["video_stream"],
-                audio_stream=data["audio_stream"],
-                talk_stream=data["talk_stream"],
-                feed=feed,
-            )
-        )
-        calls[room] = {"task": task, "speaker": speaker}
-        task.add_done_callback(lambda t: finished(room, t))
-        LOG.info("Appel %s : le pont rejoint la salle et ouvre les flux audio%s", room, "" if feed else " (flux vidéo ouvert pour l'appel)")
-        return web.json_response({"room": room, "status": "demarre"}, status=201)
-
-    async def stop(request):
-        if not await stop_call(request.match_info["room"]):
-            raise web.HTTPNotFound()
-        return web.Response(status=204)
-
     async def health(request):
         return web.json_response({
-            "appels": sorted(calls),
-            "interphones": {intercom: feed.status() for intercom, feed in feeds.items()},
+            "appels": sorted(intercom for intercom, entry in intercoms.items() if entry["room"].call),
+            "interphones": {intercom: status(intercom) for intercom in intercoms},
         })
 
     async def shutdown(app):
         nonlocal stopping
         stopping = True
-        await asyncio.gather(*(stop_call(room) for room in list(calls)))
-        await asyncio.gather(*(feed.close() for feed in feeds.values()))
-        feeds.clear()
+        rooms = [entry["room"] for entry in intercoms.values()]
+        if any(room.busy for room in rooms):
+            # Attendre la fin de la connexion prendrait jusqu'à CONNECT_TIMEOUT secondes.
+            exit()
+        for room in rooms:
+            room.stopping = True
+        await asyncio.gather(*(close_intercom(intercom) for intercom in list(intercoms)))
 
     app = web.Application(middlewares=[require_secret])
-    app.router.add_post("/appels", start)
-    app.router.add_delete("/appels/{room}", stop)
     app.router.add_put("/interphones/{intercom}", configure)
     app.router.add_delete("/interphones/{intercom}", remove)
+    app.router.add_put("/interphones/{intercom}/appel", start_call)
+    app.router.add_delete("/interphones/{intercom}/appel", stop_call)
     app.router.add_get("/sante", health)
     app.on_shutdown.append(shutdown)
     return app
@@ -995,10 +1387,14 @@ async def serve(args):
         try:
             await asyncio.Event().wait()
         finally:
-            LOG.info("Arrêt du service pont en cours (au plus %s s)", SHUTDOWN_WAIT)
+            LOG.info("Arrêt du service pont en cours (au plus %s s)", SHUTDOWN_GRACE)
             force_exit_after(SHUTDOWN_WAIT)
             watchdog.cancel()
-            await runner.cleanup()
+            try:
+                await asyncio.wait_for(asyncio.shield(runner.cleanup()), SHUTDOWN_GRACE)
+            except TimeoutError:
+                LOG.info("Fermeture LiveKit non terminée : arrêt sans l'attendre")
+                exit_now()
 
 
 def main():

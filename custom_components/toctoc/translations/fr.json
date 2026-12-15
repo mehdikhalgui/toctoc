@@ -164,7 +164,9 @@
           "unreachable": "Pont injoignable"
         },
         "state_attributes": {
-          "erreur": { "name": "Erreur" }
+          "erreur": { "name": "Erreur" },
+          "salle": { "name": "Salle" },
+          "etat_salle": { "name": "État de la salle" }
         }
       }
     },

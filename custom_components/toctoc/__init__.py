@@ -174,7 +174,7 @@ def ws_join(
 def ws_preview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Give the connected user a token to watch the active call's video without answering."""
+    """Give the connected user a token to watch the doorbell video without answering, at rest too."""
     _send_access(hass, connection, msg, Intercom.preview_info)
 
 
@@ -255,7 +255,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bo
 
 @callback
 def _start_bridge_checks(hass: HomeAssistant, entry: TocTocConfigEntry, bridge: BridgeClient) -> None:
-    """Keep each intercom's video open in the bridge, even after the bridge restarts."""
+    """Keep each intercom's room and video open in the bridge, even after the bridge restarts."""
     intercoms = [i for i in entry.runtime_data.intercoms.values() if i.keeps_video_open]
     checking = False
 
@@ -266,13 +266,13 @@ def _start_bridge_checks(hass: HomeAssistant, entry: TocTocConfigEntry, bridge: 
         checking = True
         try:
             try:
-                feeds = (await bridge.health()).get("interphones")
+                status = (await bridge.health()).get("interphones")
             except BridgeError:
-                feeds = None
+                status = None
             else:
-                feeds = feeds if isinstance(feeds, dict) else {}
+                status = status if isinstance(status, dict) else {}
             for intercom in intercoms:
-                await intercom.async_sync_bridge(feeds)
+                await intercom.async_sync_bridge(status)
         finally:
             checking = False
 

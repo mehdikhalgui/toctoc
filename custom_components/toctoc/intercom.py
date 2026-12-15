@@ -38,9 +38,13 @@ from .capture import DATA_CAPTURES
 from .const import (
     ANSWER_MEET,
     ANSWER_QUERY,
+    BRIDGE_CONNECTING,
     BRIDGE_ERROR,
     BRIDGE_FEED_STATES,
     BRIDGE_IDENTITY,
+    BRIDGE_READY,
+    BRIDGE_ROOM_STATES,
+    BRIDGE_TOKEN_RENEW,
     BRIDGE_TOKEN_TTL,
     BRIDGE_UNREACHABLE,
     CAPTURE_WAIT,
@@ -66,10 +70,11 @@ from .const import (
     EVENT_ENDED,
     EVENT_MISSED,
     EVENT_STARTED,
+    JOIN_TOKEN_TTL,
     LIVEKIT_MEET_URL,
     MAX_CALL_DURATION,
+    MEET_TOKEN_TTL,
     PANEL_URL_PATH,
-    PARTICIPANT_TOKEN_TTL,
     POLL_INTERVAL,
     QUICK_ACTION_SERVICES,
     REFRESH_INTERVAL,
@@ -81,6 +86,7 @@ from .const import (
     STATE_IDLE,
     STATE_IN_CALL,
     STATE_RINGING,
+    VIEWER_TOKEN_TTL,
 )
 from .livekit import LiveKitClient, LiveKitError
 from .phones import Phone, Phones, Ring
@@ -92,6 +98,11 @@ TIMESTAMP_DOMAINS = {"event", "button", "input_button"}
 USER_IDENTITY_PREFIX = "ha-"
 # Pages showing the image while it rings: they do not answer the call.
 VIEWER_IDENTITY_PREFIX = "apercu-"
+
+
+def _check_person(user: User) -> None:
+    if user.system_generated or not user.is_active:
+        raise HomeAssistantError("Seuls les utilisateurs Home Assistant peuvent rejoindre un appel")
 
 
 def user_id_of(identity: str) -> str:
@@ -106,12 +117,13 @@ def quick_action_name(config: Mapping[str, Any]) -> str:
 
 @dataclass
 class Call:
-    """A call created by one trigger."""
+    """A call created by one trigger, in the intercom's permanent room."""
 
-    room: str
     started: datetime
-    # Random part of the notification button identifiers of this call.
+    # Identifies the call, and is the random part of its notification button identifiers.
     key: str = field(default_factory=lambda: secrets.token_hex(4).upper())
+    # LiveKit identities given a token for this call: only they answer it.
+    identities: set[str] = field(default_factory=set)
     deadline: datetime | None = None
     answered: datetime | None = None
     answered_by: str | None = None
@@ -154,6 +166,8 @@ class Intercom:
         self.hass = hass
         self.id = subentry.subentry_id
         self.name = subentry.title
+        # Permanent LiveKit room: the bridge stays in it, every call of this intercom takes place in it.
+        self.room = f"{DOMAIN}-{slugify(self.name)}-{self.id[:4].lower()}"
         self.config = subentry.data
         self.livekit = livekit
         self.bridge = bridge if self.config.get(CONF_GO2RTC_URL) else None
@@ -177,9 +191,10 @@ class Intercom:
         self._event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._unsub_trigger: CALLBACK_TYPE | None = None
         self._polling = False
-        # Video kept open by the bridge for this intercom (None: not checked yet).
+        # Video and room kept open by the bridge for this intercom (None: not checked yet).
         self.bridge_state: str | None = None
         self.bridge_error: str | None = None
+        self.bridge_room_state: str | None = None
 
     @property
     def state(self) -> str:
@@ -225,7 +240,8 @@ class Intercom:
                 self.bridge and self.config.get(CONF_GO2RTC_URL) and self.config.get(CONF_VIDEO_STREAM)
             ),
             "screen": self.config.get(CONF_HAS_SCREEN, False),
-            "room": call.room if call else None,
+            "room": self.room,
+            "call_id": call.key if call else None,
             "started": call.started.isoformat() if call else None,
             "answered_by": call.answered_by if call else None,
             "presses": call.presses if call else 0,
@@ -269,7 +285,7 @@ class Intercom:
             self._ring_phones(call)
             return False
         now = dt_util.utcnow()
-        call = Call(room=f"{DOMAIN}-{slugify(self.name)}-{now:%Y%m%d%H%M%S}", started=now)
+        call = Call(started=now)
         self.call = call
         self._start_ring_timer(call)
         self._start_capture(call)
@@ -285,8 +301,8 @@ class Intercom:
                     self.hass, self._on_refresh, timedelta(seconds=REFRESH_INTERVAL)
                 )
             )
-        _LOGGER.info("%s : appel démarré dans la salle %s", self.name, call.room)
-        self._notify(EVENT_STARTED, {"salle": call.room})
+        _LOGGER.info("%s : appel %s démarré dans la salle %s", self.name, call.key, self.room)
+        self._notify(EVENT_STARTED, {"salle": self.room, "appel": call.key})
         self._ring_phones(call)
         if self.bridge:
             await self._async_start_bridge(call)
@@ -374,65 +390,138 @@ class Intercom:
 
         call.phones_task = self.hass.async_create_task(run(), eager_start=True)
 
+    def _call_payload(self, call: Call) -> dict[str, Any]:
+        return {
+            "appel": call.key,
+            "audio_stream": self.config.get(CONF_AUDIO_STREAM),
+            "talk_stream": self.config.get(CONF_TALK_STREAM),
+        }
+
     async def _async_start_bridge(self, call: Call) -> None:
+        """Have the bridge open the doorbell audio and talk channel: it is already in the room."""
         assert self.bridge
         try:
-            await self.bridge.start(
-                {
-                    "room": call.room,
-                    "token": self.livekit.token(
-                        BRIDGE_IDENTITY, call.room, BRIDGE_TOKEN_TTL, self.name
-                    ),
-                    "livekit_url": self.livekit.url,
-                    "go2rtc_url": self.config[CONF_GO2RTC_URL],
-                    "video_stream": self.config.get(CONF_VIDEO_STREAM),
-                    "audio_stream": self.config.get(CONF_AUDIO_STREAM),
-                    "talk_stream": self.config.get(CONF_TALK_STREAM),
-                    # Lets the bridge use the video it keeps open for this intercom.
-                    "interphone": self.id,
-                }
-            )
+            try:
+                await self.bridge.start_call(self.id, self._call_payload(call))
+            except BridgeError as err:
+                if err.status != 409:
+                    raise
+                # The bridge restarted since the last check: give it the intercom first.
+                await self._async_configure()
+                await self.bridge.start_call(self.id, self._call_payload(call))
         except BridgeError as err:
-            _LOGGER.error("%s : le pont n'a pas rejoint l'appel : %s", self.name, err)
+            _LOGGER.error("%s : le pont n'a pas ouvert le son de l'appel : %s", self.name, err)
 
     @property
     def keeps_video_open(self) -> bool:
-        """Whether the bridge should keep this intercom's video open between calls."""
+        """Whether the bridge keeps this intercom's room and video open between calls."""
         return bool(self.bridge and self.config.get(CONF_VIDEO_STREAM))
 
-    async def async_sync_bridge(self, feeds: dict[str, Any] | None) -> None:
-        """Push the video settings if the bridge lacks them, then record its status.
+    async def _async_configure(self, reconnect: bool = False) -> dict[str, Any]:
+        """Send the intercom's video settings, room and a new bridge token."""
+        assert self.bridge
+        config: dict[str, Any] = {
+            "go2rtc_url": self.config[CONF_GO2RTC_URL],
+            "video_stream": self.config[CONF_VIDEO_STREAM],
+            "livekit_url": self.livekit.url,
+            "room": self.room,
+            # Only in its own room, only camera and microphone, no data messages.
+            "token": self.livekit.token(
+                BRIDGE_IDENTITY,
+                self.room,
+                BRIDGE_TOKEN_TTL,
+                self.name,
+                sources=["camera", "microphone"],
+            ),
+        }
+        if reconnect:
+            config["reconnecter"] = True
+        return await self.bridge.configure(self.id, config)
 
-        feeds: the bridge's video status per intercom, None if the bridge is unreachable.
+    def _needs_config(self, status: Any) -> bool:
+        """Whether the bridge lacks the settings, is out of its room or needs a new token."""
+        if not isinstance(status, dict):
+            return True
+        if (status.get("go2rtc_url"), status.get("video_stream")) != (
+            self.config[CONF_GO2RTC_URL].rstrip("/"),
+            self.config[CONF_VIDEO_STREAM],
+        ):
+            return True
+        room = status.get("salle")
+        if not isinstance(room, dict) or room.get("nom") != self.room:
+            return True
+        left = room.get("jeton_restant")
+        return room.get("etat") == "erreur" or not isinstance(left, int) or left < BRIDGE_TOKEN_RENEW
+
+    async def async_sync_bridge(self, intercoms: dict[str, Any] | None) -> None:
+        """Keep the bridge in the room with the video, make its audio follow the call, record its status.
+
+        intercoms: the bridge's status per intercom, None if the bridge is unreachable.
         """
         assert self.bridge
-        if feeds is None:
-            self._set_bridge_state(BRIDGE_UNREACHABLE, "Pont injoignable")
+        if intercoms is None:
+            self._set_bridge_state(BRIDGE_UNREACHABLE, "Pont injoignable", None)
             return
-        url = self.config[CONF_GO2RTC_URL]
-        stream = self.config[CONF_VIDEO_STREAM]
-        status = feeds.get(self.id)
-        if not isinstance(status, dict) or (
-            status.get("go2rtc_url"), status.get("video_stream")
-        ) != (url.rstrip("/"), stream):
-            try:
-                status = await self.bridge.configure(self.id, url, stream)
-            except BridgeError as err:
-                self._set_bridge_state(BRIDGE_UNREACHABLE, str(err))
-                return
-        self._set_bridge_state(
-            BRIDGE_FEED_STATES.get(status.get("etat"), BRIDGE_ERROR), status.get("erreur")
-        )
+        status = intercoms.get(self.id)
+        try:
+            if self._needs_config(status):
+                status = await self._async_configure()
+            elif status.get("salle", {}).get("etat") == "connecte" and not await self._async_check_room():
+                _LOGGER.warning("%s : pont absent de la salle %s, il la rejoint", self.name, self.room)
+                status = await self._async_configure(reconnect=True)
+            call = self.call
+            if call is None and status.get("appel"):
+                # A call that ended while HA was restarting: free the talk channel.
+                await self.bridge.end_call(self.id)
+            elif call is not None and status.get("appel") != call.key:
+                # The bridge restarted during the call.
+                await self.bridge.start_call(self.id, self._call_payload(call))
+        except BridgeError as err:
+            self._set_bridge_state(BRIDGE_UNREACHABLE, str(err), None)
+            return
+        room = status.get("salle")
+        if not isinstance(room, dict):
+            room = {"etat": "erreur", "erreur": "pont sans salle permanente (version trop ancienne ?)"}
+        feed_state = BRIDGE_FEED_STATES.get(status.get("etat"), BRIDGE_ERROR)
+        room_state = BRIDGE_ROOM_STATES.get(room.get("etat"), BRIDGE_ERROR)
+        states = {feed_state, room_state}
+        state = next(s for s in (BRIDGE_ERROR, BRIDGE_CONNECTING, BRIDGE_READY) if s in states)
+        errors = [status.get("erreur"), room.get("erreur") and f"salle : {room['erreur']}"]
+        self._set_bridge_state(state, " ; ".join(e for e in errors if e) or None, room.get("etat"))
+
+    async def _async_check_room(self) -> bool:
+        """Whether the bridge is in the room; at rest, also disconnect users left in it."""
+        try:
+            participants = await self.livekit.list_participants(self.room)
+        except LiveKitError as err:
+            _LOGGER.debug("%s : participants indisponibles : %s", self.name, err)
+            return True
+        if self.call is None:
+            await self._async_remove_users(participants)
+        return any(p.get("identity") == BRIDGE_IDENTITY for p in participants)
+
+    async def _async_remove_users(self, participants: list[dict[str, Any]] | None = None) -> None:
+        """Disconnect the users of a finished call; the bridge and the previews stay."""
+        try:
+            if participants is None:
+                participants = await self.livekit.list_participants(self.room)
+            for participant in participants:
+                identity = participant.get("identity", "")
+                if identity.startswith(USER_IDENTITY_PREFIX):
+                    await self.livekit.remove_participant(self.room, identity)
+        except LiveKitError as err:
+            _LOGGER.warning("%s : participants de l'appel non déconnectés : %s", self.name, err)
 
     @callback
-    def _set_bridge_state(self, state: str, error: str | None) -> None:
-        if (state, error) == (self.bridge_state, self.bridge_error):
+    def _set_bridge_state(self, state: str, error: str | None, room_state: str | None) -> None:
+        if (state, error, room_state) == (self.bridge_state, self.bridge_error, self.bridge_room_state):
             return
         if state in (BRIDGE_ERROR, BRIDGE_UNREACHABLE):
-            _LOGGER.warning("%s : vidéo du pont indisponible (%s)", self.name, error or state)
+            if (state, error) != (self.bridge_state, self.bridge_error):
+                _LOGGER.warning("%s : vidéo du pont indisponible (%s)", self.name, error or state)
         elif self.bridge_state in (BRIDGE_ERROR, BRIDGE_UNREACHABLE):
             _LOGGER.info("%s : vidéo du pont rétablie", self.name)
-        self.bridge_state, self.bridge_error = state, error
+        self.bridge_state, self.bridge_error, self.bridge_room_state = state, error, room_state
         for listener in list(self._update_listeners):
             listener()
 
@@ -452,7 +541,7 @@ class Intercom:
             return
         self._polling = True
         try:
-            participants = await self.livekit.list_participants(call.room)
+            participants = await self.livekit.list_participants(self.room)
         except LiveKitError as err:
             _LOGGER.debug("%s : participants indisponibles : %s", self.name, err)
             return
@@ -460,12 +549,9 @@ class Intercom:
             self._polling = False
         if self.call is not call:
             return
-        others = [
-            p
-            for p in participants
-            if p.get("identity") != BRIDGE_IDENTITY
-            and not p.get("identity", "").startswith(VIEWER_IDENTITY_PREFIX)
-        ]
+        # The room is permanent: only those given a token for this call take part in it
+        # (not the bridge, the previews, or someone left over from an earlier call).
+        others = [p for p in participants if p.get("identity") in call.identities]
         names = [p.get("name") or p.get("identity", "") for p in others]
         if names == call.participants:
             return
@@ -474,7 +560,9 @@ class Intercom:
             call.answered = dt_util.utcnow()
             call.answered_by = names[0]
             _LOGGER.info("%s : appel pris par %s", self.name, call.answered_by)
-            self._notify(EVENT_ANSWERED, {"par": call.answered_by, "salle": call.room})
+            self._notify(
+                EVENT_ANSWERED, {"par": call.answered_by, "salle": self.room, "appel": call.key}
+            )
             if self.phones:
                 phones, by = self.phones, call.answered_by
                 identity = others[0].get("identity", "")
@@ -513,9 +601,9 @@ class Intercom:
             "repondu_par": call.answered_by,
             "duree": round((ended - call.answered).total_seconds()) if call.answered else 0,
         }
-        _LOGGER.info("%s : appel %s (%s)", self.name, call.room, result)
+        _LOGGER.info("%s : appel %s terminé (%s)", self.name, call.key, result)
         event = {RESULT_MISSED: EVENT_MISSED, RESULT_DECLINED: EVENT_DECLINED}.get(result, EVENT_ENDED)
-        self._notify(event, {"salle": call.room, **self.last_call})
+        self._notify(event, {"salle": self.room, "appel": call.key, **self.last_call})
         if self.phones:
             phones = self.phones
             if result == RESULT_MISSED:
@@ -530,14 +618,12 @@ class Intercom:
             else:
                 self._update_phones(call, lambda: phones.clear(call.phones))
         if self.bridge:
+            # The bridge closes the audio and frees the talk channel, but stays in the room.
             try:
-                await self.bridge.stop(call.room)
+                await self.bridge.end_call(self.id)
             except BridgeError as err:
-                _LOGGER.warning("%s : arrêt du pont impossible : %s", self.name, err)
-        try:
-            await self.livekit.delete_room(call.room)
-        except LiveKitError as err:
-            _LOGGER.warning("%s : fermeture de la salle impossible : %s", self.name, err)
+                _LOGGER.warning("%s : fermeture du son de l'appel impossible : %s", self.name, err)
+        await self._async_remove_users()
 
     async def async_decline(self, user_id: str, presses: int | None = None) -> None:
         """A user refuses the call for the presses they have seen (all of them by default).
@@ -603,8 +689,7 @@ class Intercom:
             self._update_phones(call, lambda: phones.update(mine, self._ring(call)))
 
     def _check_user(self, user: User) -> Call:
-        if user.system_generated or not user.is_active:
-            raise HomeAssistantError("Seuls les utilisateurs Home Assistant peuvent rejoindre un appel")
+        _check_person(user)
         if self.call is None:
             raise HomeAssistantError(f"Aucun appel en cours pour {self.name}")
         return self.call
@@ -612,31 +697,32 @@ class Intercom:
     def join_info(self, user: User) -> dict[str, str]:
         """Give an authenticated HA user what is needed to join the active call."""
         call = self._check_user(user)
-        token = self._token(call, user)
         return {
             "url": self.livekit.url,
-            "token": token,
-            "room": call.room,
-            "meet_url": self._meet_url(call, user, token),
+            "token": self._token(call, user, JOIN_TOKEN_TTL),
+            "room": self.room,
+            "meet_url": self._meet_url(call, user),
         }
 
     def preview_info(self, user: User) -> dict[str, str]:
-        """Give an authenticated HA user a token to watch the doorbell video, without answering."""
-        call = self._check_user(user)
+        """Give an authenticated HA user a token to watch the doorbell video, at rest too.
+
+        The viewer is hidden and cannot publish anything.
+        """
+        _check_person(user)
         identity = f"{VIEWER_IDENTITY_PREFIX}{user.id}-{secrets.token_hex(3)}"
         return {
             "url": self.livekit.url,
-            "token": self.livekit.token(
-                identity, call.room, PARTICIPANT_TOKEN_TTL, user.name, viewer=True
-            ),
-            "room": call.room,
+            "token": self.livekit.token(identity, self.room, VIEWER_TOKEN_TTL, user.name, viewer=True),
+            "room": self.room,
             "bridge": BRIDGE_IDENTITY,
         }
 
-    def _token(self, call: Call, user: User) -> str:
+    def _token(self, call: Call, user: User, ttl: int) -> str:
         # One identity per device, so a user can be in the call from two devices.
         identity = f"{USER_IDENTITY_PREFIX}{user.id}-{secrets.token_hex(3)}"
-        return self.livekit.token(identity, call.room, PARTICIPANT_TOKEN_TTL, user.name)
+        call.identities.add(identity)
+        return self.livekit.token(identity, self.room, ttl, user.name)
 
     def _answer_url(self, call: Call, user: User) -> str:
         """Link of the Répondre button: the HA call window or LiveKit Meet."""
@@ -644,8 +730,8 @@ class Intercom:
             return self._meet_url(call, user)
         return f"/{PANEL_URL_PATH}?" + urlencode({ANSWER_QUERY: self.id})
 
-    def _meet_url(self, call: Call, user: User, token: str | None = None) -> str:
+    def _meet_url(self, call: Call, user: User) -> str:
         """LiveKit Meet link already holding the user's token."""
         return f"{LIVEKIT_MEET_URL}?" + urlencode(
-            {"liveKitUrl": self.livekit.url, "token": token or self._token(call, user)}
+            {"liveKitUrl": self.livekit.url, "token": self._token(call, user, MEET_TOKEN_TTL)}
         )

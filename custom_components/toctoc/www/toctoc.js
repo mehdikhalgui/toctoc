@@ -10,6 +10,9 @@ const DISMISSED_KEY = "toctoc.ignores";
 const PRESS_GRACE_MS = 1000;
 // Wait for the bridge's video before falling back to the camera entity.
 const BRIDGE_VIDEO_WAIT_MS = 10000;
+// The doorbell rooms stay joined while the page is visible, and a little after it is hidden.
+const HIDDEN_CLOSE_MS = 30000;
+const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const getHass = () => document.querySelector("home-assistant")?.hass;
@@ -127,6 +130,8 @@ class TocToc extends EventTarget {
     this.previews = new Map();
     this.views = new Set();
     this._previewsQueued = false;
+    this._visible = document.visibilityState === "visible";
+    this._hiddenTimer = null;
     this.sounds = new Sounds();
     this.dismissed = JSON.parse(sessionStorage.getItem(DISMISSED_KEY) || "[]");
     this.audioBox = document.createElement("div");
@@ -159,6 +164,7 @@ class TocToc extends EventTarget {
     document.body.append(this.audioBox, this.window);
     window.addEventListener("location-changed", () => this._onLocation());
     window.addEventListener("popstate", () => this._onLocation());
+    document.addEventListener("visibilitychange", () => this._onVisibility());
     this._onLocation();
     try {
       await hass.connection.subscribeMessage((msg) => this._onIntercoms(msg.intercoms), {
@@ -184,6 +190,19 @@ class TocToc extends EventTarget {
     this._update();
   }
 
+  _onVisibility() {
+    clearTimeout(this._hiddenTimer);
+    if (document.visibilityState === "visible") {
+      this._visible = true;
+      this.schedulePreviews();
+    } else {
+      this._hiddenTimer = setTimeout(() => {
+        this._visible = false;
+        this.schedulePreviews();
+      }, HIDDEN_CLOSE_MS);
+    }
+  }
+
   _answerPending() {
     const id = this.pendingAnswer;
     const info = id && this.intercoms.get(id);
@@ -201,7 +220,7 @@ class TocToc extends EventTarget {
     this.intercoms = new Map(list.map((info) => [info.id, info]));
     for (const info of list) {
       const before = previous.get(info.id);
-      if (before && info.room && info.room === before.room && info.presses > before.presses) {
+      if (before && info.call_id && info.call_id === before.call_id && info.presses > before.presses) {
         this.lastPress.set(info.id, Date.now());
       }
       if (info.state !== "idle" && this.summary?.id === info.id) this.summary = null;
@@ -218,7 +237,7 @@ class TocToc extends EventTarget {
     const session = this.session;
     if (session) {
       const info = this.intercoms.get(session.id);
-      if (!info || info.state === "idle" || (session.room && info.room !== session.room)) {
+      if (!info || info.state === "idle" || info.call_id !== session.callId) {
         this.leave(false);
       }
     }
@@ -228,14 +247,14 @@ class TocToc extends EventTarget {
 
   // A refusal only covers the presses seen so far: a new press rings again.
   _dismissKey(info, presses = info.presses ?? 1) {
-    return `${info.room}#${presses}`;
+    return `${info.call_id}#${presses}`;
   }
 
   isDismissed(info) {
     if (info.state === "ringing" && this.userId && (info.declined ?? []).includes(this.userId)) {
       return true;
     }
-    return !!info.room && this.dismissed.includes(this._dismissKey(info));
+    return !!info.call_id && this.dismissed.includes(this._dismissKey(info));
   }
 
   // Intercoms this device rings for, in configuration order.
@@ -248,7 +267,7 @@ class TocToc extends EventTarget {
 
   dismiss(id) {
     const info = this.intercoms.get(id);
-    if (info?.room) {
+    if (info?.call_id) {
       // A press that came just before the click was probably not seen: keep ringing for it.
       const recent = Date.now() - (this.lastPress.get(id) ?? 0) < PRESS_GRACE_MS;
       const presses = (info.presses ?? 1) - (recent ? 1 : 0);
@@ -288,7 +307,7 @@ class TocToc extends EventTarget {
     if (!info || info.state === "idle") return;
     const session = {
       id,
-      room: info.room,
+      callId: info.call_id,
       status: "connexion",
       error: null,
       micOn: false,
@@ -310,7 +329,6 @@ class TocToc extends EventTarget {
       if (this.session !== session) return;
       const room = new LK.Room({ adaptiveStream: true, dynacast: true });
       session.lk = room;
-      session.room = access.room;
       room
         .on(LK.RoomEvent.TrackSubscribed, (track) => {
           if (track.kind === "video") {
@@ -439,8 +457,9 @@ class TocToc extends EventTarget {
     this.schedulePreviews();
   }
 
-  // Image of the doorbell before answering: a hidden LiveKit connection that only receives the
-  // bridge's video. It stays open while answering, until the call's own video arrives.
+  // Image of the doorbell: a hidden LiveKit connection to the intercom's permanent room, kept
+  // open while the page is visible. It only receives the bridge's video while a view shows it:
+  // during a call until the call's own video arrives, or at rest on request.
   schedulePreviews() {
     if (this._previewsQueued) return;
     this._previewsQueued = true;
@@ -454,26 +473,41 @@ class TocToc extends EventTarget {
     const wanted = new Set();
     for (const view of this.views) {
       const info = view.intercomId && this.intercoms.get(view.intercomId);
-      if (info && info.state !== "idle" && !(this.session?.id === info.id && this.session.video)) {
-        wanted.add(info.id);
-      }
+      if (!info?.video) continue;
+      const call = info.state !== "idle";
+      if (call ? !(this.session?.id === info.id && this.session.video) : view._live) wanted.add(info.id);
     }
     for (const [id, preview] of this.previews) {
-      if (!wanted.has(id) || preview.room !== this.intercoms.get(id)?.room) this._closePreview(id);
+      const info = this.intercoms.get(id);
+      if (!info?.video || preview.room !== info.room || !(this._visible || wanted.has(id))) {
+        this._closePreview(id);
+      }
     }
-    for (const id of wanted) if (!this.previews.has(id)) this._openPreview(id);
+    for (const info of this.intercoms.values()) {
+      if (info.video && (this._visible || wanted.has(info.id)) && !this.previews.has(info.id)) {
+        this._openPreview(info.id);
+      }
+    }
+    for (const [id, preview] of this.previews) this._wantVideo(preview, wanted.has(id));
   }
 
-  async _openPreview(id) {
-    // An entry is kept after a failure, so the preview is not retried in a loop during this call.
-    const preview = { room: this.intercoms.get(id).room, lk: null, video: null, failed: false };
-    this.previews.set(id, preview);
-    const fail = () => {
-      if (preview.failed || preview.video || this.previews.get(id) !== preview) return;
-      preview.failed = true;
-      this.dispatchEvent(new Event("change"));
+  _openPreview(id) {
+    const preview = {
+      room: this.intercoms.get(id).room,
+      lk: null,
+      bridge: null,
+      video: null,
+      wanted: false,
+      failed: false,
+      timer: null,
+      retry: 0,
+      retryTimer: null,
     };
-    preview.timer = setTimeout(fail, BRIDGE_VIDEO_WAIT_MS);
+    this.previews.set(id, preview);
+    this._connectPreview(id, preview);
+  }
+
+  async _connectPreview(id, preview) {
     try {
       const hass = await waitHass();
       const [access, LK] = await Promise.all([
@@ -483,41 +517,98 @@ class TocToc extends EventTarget {
       if (this.previews.get(id) !== preview) return;
       const room = new LK.Room({ adaptiveStream: true });
       preview.lk = room;
-      const subscribe = (publication, participant) => {
-        if (participant.identity === access.bridge && publication.kind === "video") {
-          publication.setSubscribed(true);
-        }
-      };
+      preview.bridge = access.bridge;
       room
-        .on(LK.RoomEvent.TrackPublished, subscribe)
+        .on(LK.RoomEvent.TrackPublished, (publication, participant) =>
+          this._subscribeBridge(preview, publication, participant)
+        )
         .on(LK.RoomEvent.TrackSubscribed, (track) => {
+          if (track.kind !== "video") return;
           preview.video = track;
           this.dispatchEvent(new Event("change"));
         })
         .on(LK.RoomEvent.TrackUnsubscribed, (track) => {
-          if (preview.video === track) preview.video = null;
+          if (preview.video !== track) return;
+          preview.video = null;
           this.dispatchEvent(new Event("change"));
+        })
+        .on(LK.RoomEvent.Disconnected, () => {
+          // LiveKit gave up reconnecting by itself: start again with a new token.
+          if (this.previews.get(id) !== preview || preview.lk !== room) return;
+          this._dropPreview(id, preview);
         });
       await room.connect(access.url, access.token, { autoSubscribe: false });
-      if (this.previews.get(id) !== preview) {
+      if (this.previews.get(id) !== preview || preview.lk !== room) {
         room.disconnect();
         return;
       }
-      for (const participant of room.remoteParticipants.values()) {
-        for (const publication of participant.trackPublications.values()) subscribe(publication, participant);
-      }
+      preview.retry = 0;
+      this._subscribeAll(preview);
     } catch (err) {
-      console.warn("TocToc : aperçu de la sonnette indisponible", err);
-      fail();
+      console.warn("TocToc : salle de la sonnette injoignable", err);
+      if (this.previews.get(id) === preview) this._dropPreview(id, preview);
     }
+  }
+
+  // Close a lost connection and try again a little later.
+  _dropPreview(id, preview) {
+    const room = preview.lk;
+    preview.lk = null;
+    room?.disconnect();
+    if (preview.video) {
+      preview.video = null;
+      this.dispatchEvent(new Event("change"));
+    }
+    const delay = RETRY_DELAYS_MS[Math.min(preview.retry++, RETRY_DELAYS_MS.length - 1)];
+    clearTimeout(preview.retryTimer);
+    preview.retryTimer = setTimeout(() => {
+      if (this.previews.get(id) === preview) this._connectPreview(id, preview);
+    }, delay);
+  }
+
+  _subscribeBridge(preview, publication, participant) {
+    if (participant.identity === preview.bridge && publication.kind === "video") {
+      publication.setSubscribed(preview.wanted);
+    }
+  }
+
+  _subscribeAll(preview) {
+    if (!preview.lk) return;
+    for (const participant of preview.lk.remoteParticipants.values()) {
+      for (const publication of participant.trackPublications.values()) {
+        this._subscribeBridge(preview, publication, participant);
+      }
+    }
+  }
+
+  // Each time a view starts showing the video, the camera stands in if it does not come in time.
+  _wantVideo(preview, wanted) {
+    if (preview.wanted === wanted) return;
+    preview.wanted = wanted;
+    clearTimeout(preview.timer);
+    const failed = preview.failed;
+    preview.failed = false;
+    if (wanted) {
+      preview.timer = setTimeout(() => {
+        if (!preview.wanted || preview.video) return;
+        preview.failed = true;
+        this.dispatchEvent(new Event("change"));
+      }, BRIDGE_VIDEO_WAIT_MS);
+    }
+    this._subscribeAll(preview);
+    if (failed) this.dispatchEvent(new Event("change"));
   }
 
   _closePreview(id) {
     const preview = this.previews.get(id);
+    if (!preview) return;
     this.previews.delete(id);
-    clearTimeout(preview?.timer);
-    preview?.lk?.disconnect();
-    if (preview?.video) this.dispatchEvent(new Event("change"));
+    clearTimeout(preview.timer);
+    clearTimeout(preview.retryTimer);
+    const room = preview.lk;
+    preview.lk = null;
+    room?.disconnect();
+    if (preview.video || preview.failed) this.dispatchEvent(new Event("change"));
   }
 }
 
@@ -692,10 +783,10 @@ class TocTocView extends HTMLElement {
 
     const preview = toctoc.previews.get(info.id);
     const video = session?.video ?? preview?.video ?? null;
-    // At rest the camera only plays on request; a call resets the request.
+    // At rest the video only plays on request; a call resets the request.
     if (info.state !== "idle") this._live = false;
-    // During a call the go2rtc video has priority: the camera only stands in if it does not come.
-    const waiting = info.video && info.state !== "idle" && !preview?.failed;
+    // The bridge's go2rtc video has priority: the camera only stands in if it does not come.
+    const waiting = info.video && (info.state !== "idle" || this._live) && !preview?.failed;
     const hidden = video || waiting || (info.state === "idle" && !this._live);
     const camera = hidden ? null : info.camera;
     this._showVideo(video);
@@ -769,7 +860,7 @@ class TocTocView extends HTMLElement {
             last.repondu_par ? `répondu par ${last.repondu_par} (${last.duree} s)` : RESULTS[last.resultat] ?? last.resultat
           }`
         : "";
-      if (info.camera) {
+      if (info.video || info.camera) {
         this._button(
           this._live ? "Masquer la vidéo" : "Voir la vidéo",
           this._live ? "mdi:cctv" : "mdi:cctv-off",
@@ -777,6 +868,7 @@ class TocTocView extends HTMLElement {
           () => {
             this._live = !this._live;
             this.render();
+            toctoc.schedulePreviews();
           }
         );
       }

@@ -34,7 +34,7 @@ from custom_components.toctoc.const import (
 )
 
 from .conftest import INTERCOM, SERVER
-from .test_intercom import advance, entity_id, ring
+from .test_intercom import advance, entity_id, joined, ring
 
 TAG = "toctoc-porte"
 
@@ -143,7 +143,7 @@ async def test_ring_then_answer_updates_each_phone(
 
     livekit["list_participants"].return_value = [
         {"identity": BRIDGE_IDENTITY},
-        {"identity": f"ha-{users['Mehdi'].id}-1a2b3c", "name": "Mehdi"},
+        {"identity": joined(entry, users["Mehdi"].id), "name": "Mehdi"},
     ]
     await advance(hass, freezer, 3)
 
@@ -373,7 +373,7 @@ async def test_quick_action_button(
 
     livekit["list_participants"].return_value = [
         {"identity": BRIDGE_IDENTITY},
-        {"identity": f"ha-{users['Mehdi'].id}-1a2b3c", "name": "Mehdi"},
+        {"identity": joined(entry, users["Mehdi"].id), "name": "Mehdi"},
     ]
     await advance(hass, freezer, 3)
     taken = last(phones["Xiaomei Phone"])["data"]["actions"]

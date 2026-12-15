@@ -49,8 +49,14 @@ CAPTURES_KEPT: Final = 20
 CAPTURE_URL: Final = "/api/toctoc/capture"
 
 BRIDGE_IDENTITY: Final = "toctoc-pont"
+# The bridge stays in the intercom's room: HA sends a new token before half of it is used.
 BRIDGE_TOKEN_TTL: Final = 3600
-PARTICIPANT_TOKEN_TTL: Final = 600
+BRIDGE_TOKEN_RENEW: Final = BRIDGE_TOKEN_TTL // 2
+# Tokens for the permanent room are short: only enough to connect (LiveKit renews them after).
+VIEWER_TOKEN_TTL: Final = 120
+JOIN_TOKEN_TTL: Final = 120
+# A LiveKit Meet link may be opened a little later, from a notification.
+MEET_TOKEN_TTL: Final = 600
 LIVEKIT_MEET_URL: Final = "https://meet.livekit.io/custom"
 
 PANEL_URL_PATH: Final = "toctoc"
@@ -71,8 +77,9 @@ BRIDGE_CONNECTING: Final = "connecting"
 BRIDGE_ERROR: Final = "error"
 BRIDGE_UNREACHABLE: Final = "unreachable"
 BRIDGE_STATES: Final = [BRIDGE_READY, BRIDGE_CONNECTING, BRIDGE_ERROR, BRIDGE_UNREACHABLE]
-# Feed states reported by the bridge (in French) to the sensor states.
+# Feed and room states reported by the bridge (in French) to the sensor states.
 BRIDGE_FEED_STATES: Final = {"pret": BRIDGE_READY, "connexion": BRIDGE_CONNECTING, "erreur": BRIDGE_ERROR}
+BRIDGE_ROOM_STATES: Final = {"connecte": BRIDGE_READY, "connexion": BRIDGE_CONNECTING, "erreur": BRIDGE_ERROR}
 
 EVENT_STARTED: Final = "appel_demarre"
 EVENT_ANSWERED: Final = "appel_repondu"

@@ -1,7 +1,10 @@
 import asyncio
+import base64
+import json
 import logging
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -9,7 +12,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from pont import (
     START_CODE, SUBSCRIBER_QUEUE, HideLibwebrtc, MixerTrack, SAMPLES, SummarizeDecodeErrors, VideoFeed, VideoInit,
-    VideoSample, create_app, finish, force_exit_after, parse_fragment, parse_init, watch_loop,
+    IntercomRoom, VideoSample, create_app, finish, force_exit_after, parse_fragment, parse_init, token_expiry,
+    watch_loop,
 )
 
 
@@ -151,121 +155,24 @@ class MixerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(np.all(frame.to_ndarray() == 0))
 
 
-def call(room, talk_stream="sonnette_brut"):
+def jwt(exp):
+    def part(data):
+        return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
+    return f"{part({'alg': 'HS256'})}.{part({'exp': exp, 'sub': 'toctoc-pont'})}.signature"
+
+
+def intercom(room="toctoc-porte-ab12", token="jeton", stream="sonnette_sub"):
     return {
-        "room": room,
-        "token": "jeton",
-        "livekit_url": "wss://livekit.example",
         "go2rtc_url": "http://frigate:5000",
-        "video_stream": "sonnette_sub",
-        "audio_stream": "sonnette",
-        "talk_stream": talk_stream,
+        "video_stream": stream,
+        "livekit_url": "wss://livekit.example",
+        "room": room,
+        "token": token,
     }
 
 
-class ServiceTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.started = []
-        self.cancelled = []
-
-        async def fake_bridge(session, **kwargs):
-            self.started.append(kwargs)
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                self.cancelled.append(kwargs["token"])
-                raise
-
-        self.client = TestClient(TestServer(create_app("secret", None, fake_bridge)))
-        await self.client.start_server()
-        self.auth = {"Authorization": "Bearer secret"}
-
-    async def asyncTearDown(self):
-        await self.client.close()
-
-    async def test_rejects_missing_or_wrong_secret(self):
-        for headers in ({}, {"Authorization": "Bearer autre"}):
-            resp = await self.client.post("/appels", json=call("a"), headers=headers)
-            self.assertEqual(resp.status, 401)
-        self.assertEqual(self.started, [])
-
-    async def test_rejects_incomplete_call(self):
-        payload = call("a")
-        del payload["talk_stream"]
-        resp = await self.client.post("/appels", json=payload, headers=self.auth)
-        self.assertEqual(resp.status, 400)
-
-    async def test_starts_then_stops_a_call(self):
-        resp = await self.client.post("/appels", json=call("salle-1"), headers=self.auth)
-        self.assertEqual(resp.status, 201)
-        await asyncio.sleep(0)
-        self.assertEqual(self.started[0]["frigate_url"], "http://frigate:5000")
-        resp = await self.client.get("/sante", headers=self.auth)
-        self.assertEqual((await resp.json())["appels"], ["salle-1"])
-
-        resp = await self.client.delete("/appels/salle-1", headers=self.auth)
-        self.assertEqual(resp.status, 204)
-        self.assertEqual(self.cancelled, ["jeton"])
-        resp = await self.client.delete("/appels/salle-1", headers=self.auth)
-        self.assertEqual(resp.status, 404)
-
-    async def test_new_call_on_same_speaker_replaces_previous(self):
-        await self.client.post("/appels", json=call("ancienne"), headers=self.auth)
-        await asyncio.sleep(0)
-        await self.client.post("/appels", json=call("nouvelle"), headers=self.auth)
-        resp = await self.client.get("/sante", headers=self.auth)
-        self.assertEqual((await resp.json())["appels"], ["nouvelle"])
-        self.assertEqual(len(self.cancelled), 1)
-
-    async def test_stop_does_not_wait_for_a_slow_bridge(self):
-        release = asyncio.Event()
-
-        async def slow_bridge(session, **kwargs):
-            try:
-                await asyncio.Event().wait()
-            finally:
-                await finish(asyncio.ensure_future(release.wait()))
-
-        client = TestClient(TestServer(create_app("secret", None, slow_bridge)))
-        await client.start_server()
-        try:
-            with patch("pont.STOP_WAIT", 0.1):
-                await client.post("/appels", json=call("lente"), headers=self.auth)
-                await asyncio.sleep(0)
-                resp = await asyncio.wait_for(
-                    client.delete("/appels/lente", headers=self.auth), 2
-                )
-                self.assertEqual(resp.status, 204)
-                resp = await asyncio.wait_for(
-                    client.post("/appels", json=call("suivante"), headers=self.auth), 2
-                )
-                self.assertEqual(resp.status, 201)
-        finally:
-            release.set()
-            await client.close()
-
-    async def test_shutdown_stops_slow_calls_together(self):
-        release = asyncio.Event()
-
-        async def slow_bridge(session, **kwargs):
-            try:
-                await asyncio.Event().wait()
-            finally:
-                await finish(asyncio.ensure_future(release.wait()))
-
-        client = TestClient(TestServer(create_app("secret", None, slow_bridge)))
-        await client.start_server()
-        try:
-            with patch("pont.STOP_WAIT", 0.3):
-                for room in ("a", "b", "c"):
-                    await client.post("/appels", json=call(room, talk_stream=room), headers=self.auth)
-                await asyncio.sleep(0)
-                start = time.monotonic()
-                await client.close()
-                self.assertLess(time.monotonic() - start, 0.6)
-        finally:
-            release.set()
-            await client.close()
+def call(appel="A1", talk_stream="sonnette_brut"):
+    return {"appel": appel, "audio_stream": "sonnette", "talk_stream": talk_stream}
 
 
 class FakeFeed:
@@ -288,53 +195,204 @@ class FakeFeed:
         return {"video_stream": self.stream, "etat": "pret"}
 
 
-class IntercomFeedTests(unittest.IsolatedAsyncioTestCase):
+class FakeRoom:
+    created = []
+
+    def __init__(self, session, intercom, feed, livekit_url, name, token):
+        self.intercom, self.feed, self.livekit_url, self.name = intercom, feed, livekit_url, name
+        self.tokens = [token]
+        self.call = None
+        self.closed = self.busy = self.stopping = False
+        self.reconnects = 0
+        self.created.append(self)
+
+    def start(self):
+        return self
+
+    async def close(self):
+        self.closed = True
+
+    def matches(self, livekit_url, name):
+        return (self.livekit_url, self.name) == (livekit_url, name)
+
+    def set_token(self, token):
+        self.tokens.append(token)
+
+    def reconnect(self):
+        self.reconnects += 1
+
+    @property
+    def call_id(self):
+        return self.call["appel"] if self.call else None
+
+    def start_call(self, call):
+        self.call = call
+
+    async def stop_call(self):
+        had_call, self.call = self.call is not None, None
+        return had_call
+
+    def status(self):
+        return {"nom": self.name, "etat": "connecte"}
+
+
+class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.started = []
-
-        async def fake_bridge(session, **kwargs):
-            self.started.append(kwargs)
-            await asyncio.Event().wait()
-
-        self.client = TestClient(TestServer(create_app("secret", None, fake_bridge, feed_factory=FakeFeed)))
+        FakeFeed.created, FakeRoom.created = [], []
+        self.exits = []
+        app = create_app("secret", None, FakeRoom, FakeFeed, exit=lambda: self.exits.append(True))
+        self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.auth = {"Authorization": "Bearer secret"}
 
     async def asyncTearDown(self):
         await self.client.close()
 
-    async def configure(self, stream="sonnette_sub"):
-        return await self.client.put(
-            "/interphones/porte", json={"go2rtc_url": "http://frigate:5000", "video_stream": stream}, headers=self.auth
-        )
+    async def configure(self, name="porte", **options):
+        return await self.client.put(f"/interphones/{name}", json=intercom(**options), headers=self.auth)
 
-    async def test_calls_use_the_intercom_feed_kept_open(self):
-        self.assertEqual((await self.configure()).status, 201)
-        self.assertEqual((await self.configure()).status, 200)
-        resp = await self.client.get("/sante", headers=self.auth)
-        self.assertEqual((await resp.json())["interphones"], {"porte": {"video_stream": "sonnette_sub", "etat": "pret"}})
+    async def health(self):
+        return await (await self.client.get("/sante", headers=self.auth)).json()
 
-        await self.client.post("/appels", json={**call("a"), "interphone": "porte"}, headers=self.auth)
-        await self.client.post("/appels", json={**call("b", talk_stream="b"), "interphone": "autre"}, headers=self.auth)
-        await asyncio.sleep(0)
-        self.assertEqual(self.started[0]["feed"].stream, "sonnette_sub")
-        self.assertIsNone(self.started[1]["feed"])
+    async def test_rejects_missing_or_wrong_secret(self):
+        for headers in ({}, {"Authorization": "Bearer autre"}):
+            resp = await self.client.put("/interphones/porte", json=intercom(), headers=headers)
+            self.assertEqual(resp.status, 401)
+        self.assertEqual(FakeRoom.created, [])
 
-    async def test_changed_or_removed_intercom_closes_its_feed(self):
-        FakeFeed.created = []
+    async def test_rejects_incomplete_intercom_or_call(self):
+        payload = intercom()
+        del payload["token"]
+        resp = await self.client.put("/interphones/porte", json=payload, headers=self.auth)
+        self.assertEqual(resp.status, 400)
         await self.configure()
-        await self.configure("autre_flux")
-        self.assertEqual([feed.closed for feed in FakeFeed.created], [True, False])
-        resp = await self.client.get("/sante", headers=self.auth)
-        self.assertEqual((await resp.json())["interphones"]["porte"]["video_stream"], "autre_flux")
+        resp = await self.client.put("/interphones/porte/appel", json={"appel": "A1"}, headers=self.auth)
+        self.assertEqual(resp.status, 400)
+
+    async def test_joins_the_permanent_room_and_only_renews_its_token(self):
+        self.assertEqual((await self.configure()).status, 201)
+        self.assertEqual((await self.configure(token="neuf")).status, 200)
+        room = FakeRoom.created[0]
+        self.assertEqual((room.name, room.feed, room.tokens), ("toctoc-porte-ab12", FakeFeed.created[0], ["jeton", "neuf"]))
+        self.assertEqual(len(FakeRoom.created), 1)
+        self.assertEqual((await self.health())["interphones"], {"porte": {
+            "video_stream": "sonnette_sub", "etat": "pret",
+            "salle": {"nom": "toctoc-porte-ab12", "etat": "connecte"}, "appel": None,
+        }})
+
+        await self.client.put("/interphones/porte", json={**intercom(), "reconnecter": True}, headers=self.auth)
+        self.assertEqual(room.reconnects, 1)
+
+    async def test_changed_or_removed_intercom_leaves_its_room(self):
+        await self.configure()
+        self.assertEqual((await self.configure(room="toctoc-entree-ab12")).status, 201)
+        await self.configure(room="toctoc-entree-ab12", stream="autre_flux")
+        self.assertEqual([room.closed for room in FakeRoom.created], [True, True, False])
+        self.assertEqual([feed.closed for feed in FakeFeed.created], [True, True, False])
 
         self.assertEqual((await self.client.delete("/interphones/porte", headers=self.auth)).status, 204)
-        self.assertTrue(FakeFeed.created[1].closed)
+        self.assertTrue(FakeRoom.created[2].closed and FakeFeed.created[2].closed)
         self.assertEqual((await self.client.delete("/interphones/porte", headers=self.auth)).status, 404)
 
-    async def test_rejects_incomplete_intercom(self):
-        resp = await self.client.put("/interphones/porte", json={"go2rtc_url": "x"}, headers=self.auth)
-        self.assertEqual(resp.status, 400)
+    async def test_call_opens_audio_without_leaving_the_room(self):
+        resp = await self.client.put("/interphones/porte/appel", json=call(), headers=self.auth)
+        self.assertEqual(resp.status, 409)
+        await self.configure()
+        room = FakeRoom.created[0]
+
+        resp = await self.client.put("/interphones/porte/appel", json=call(), headers=self.auth)
+        self.assertEqual(resp.status, 201)
+        self.assertEqual(room.call["go2rtc_url"], "http://frigate:5000")
+        resp = await self.client.put("/interphones/porte/appel", json=call(), headers=self.auth)
+        self.assertEqual((await resp.json())["status"], "deja_actif")
+        health = await self.health()
+        self.assertEqual((health["appels"], health["interphones"]["porte"]["appel"]), (["porte"], "A1"))
+
+        self.assertEqual((await self.client.delete("/interphones/porte/appel", headers=self.auth)).status, 204)
+        self.assertFalse(room.closed)
+        self.assertIsNone(room.call)
+        self.assertEqual((await self.client.delete("/interphones/porte/appel", headers=self.auth)).status, 404)
+
+    async def test_new_call_on_same_talk_channel_stops_the_other_intercom(self):
+        await self.configure()
+        await self.configure("garage", room="toctoc-garage-cd34")
+        await self.client.put("/interphones/porte/appel", json=call("A1"), headers=self.auth)
+        await self.client.put("/interphones/garage/appel", json=call("B1"), headers=self.auth)
+        self.assertEqual((await self.health())["appels"], ["garage"])
+
+    async def test_shutdown_does_not_wait_for_a_connection_in_progress(self):
+        await self.configure()
+        FakeRoom.created[0].busy = True
+        await self.client.close()
+        self.assertEqual(self.exits, [True])
+
+    async def test_shutdown_leaves_rooms(self):
+        await self.configure()
+        await self.client.close()
+        self.assertEqual(self.exits, [])
+        self.assertTrue(FakeRoom.created[0].closed and FakeRoom.created[0].stopping)
+
+
+class IntercomRoomTests(unittest.IsolatedAsyncioTestCase):
+    def room(self, token):
+        return IntercomRoom(None, "porte", None, "wss://livekit.example", "toctoc-porte-ab12", token)
+
+    def test_reads_token_expiry(self):
+        self.assertEqual(token_expiry(jwt(1234)), 1234)
+        self.assertIsNone(token_expiry("pas-un-jeton"))
+
+    async def test_uses_the_token_refreshed_by_livekit_when_it_lasts_longer(self):
+        room = self.room(jwt(time.time() + 60))
+        room.room = SimpleNamespace(_token=jwt(time.time() + 3600))
+        self.assertGreater(room.token_left(), 3000)
+        self.assertEqual(room.status()["jeton_restant"], round(room.token_left()))
+
+    async def test_waits_for_home_assistant_when_the_token_has_expired(self):
+        room = self.room(jwt(time.time() - 1))
+        sessions = []
+
+        async def session():
+            sessions.append(room.token)
+            await asyncio.Event().wait()
+
+        room._session = session
+        with self.assertLogs("pont", logging.WARNING):
+            room.start()
+            await asyncio.sleep(0.01)
+        self.assertEqual((room.state, sessions), ("erreur", []))
+        room.set_token(jwt(time.time() + 3600))
+        await asyncio.sleep(0.01)
+        self.assertEqual(len(sessions), 1)
+        await room.close()
+
+    async def test_reconnects_after_losing_the_room(self):
+        room = self.room(jwt(time.time() + 3600))
+        attempts = []
+
+        async def session():
+            attempts.append(time.monotonic())
+            if len(attempts) < 3:
+                raise ConnectionError("coupure")
+            await asyncio.Event().wait()
+
+        room._session = session
+        with patch("pont.ROOM_RETRY", (0.01,)), self.assertLogs("pont", logging.WARNING) as logs:
+            room.start()
+            await asyncio.sleep(0.2)
+        self.assertEqual(len(attempts), 3)
+        self.assertIn("coupure", logs.output[0])
+        await room.close()
+
+    async def test_call_waits_for_the_room_and_is_capped(self):
+        room = self.room(jwt(time.time() + 3600))
+        with patch("pont.MAX_CALL", 0.05), self.assertLogs("pont", logging.WARNING) as logs:
+            room.start_call({"appel": "A1"})
+            self.assertIsNone(room.call_task)
+            self.assertEqual(room.call_id, "A1")
+            await asyncio.sleep(0.1)
+        self.assertIsNone(room.call)
+        self.assertIn("durée maximale", logs.output[0])
+        self.assertFalse(await room.stop_call())
 
 
 class ForceExitTests(unittest.TestCase):

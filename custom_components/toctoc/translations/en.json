@@ -164,7 +164,9 @@
           "unreachable": "Bridge unreachable"
         },
         "state_attributes": {
-          "erreur": { "name": "Error" }
+          "erreur": { "name": "Error" },
+          "salle": { "name": "Room" },
+          "etat_salle": { "name": "Room state" }
         }
       }
     },

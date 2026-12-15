@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
-from pont import HideLibwebrtc, MixerTrack, SAMPLES, create_app, finish, force_exit_after, watch_loop
+from pont import HideLibwebrtc, MixerTrack, SAMPLES, SummarizeDecodeErrors, create_app, finish, force_exit_after, watch_loop
 
 
 class LogFilterTests(unittest.TestCase):
@@ -21,6 +21,21 @@ class LogFilterTests(unittest.TestCase):
         log_filter = HideLibwebrtc()
         self.assertFalse(log_filter.filter(record("libwebrtc")))
         self.assertTrue(log_filter.filter(record("livekit_ffi::room_apis::server")))
+
+    def test_summarizes_video_decode_errors(self):
+        def record(msg):
+            return logging.LogRecord("aiortc.rtcrtpreceiver", logging.WARNING, __file__, 1, msg, (), None)
+
+        decode = "RTCRtpReceiver(%s) failed to decode %s frame: %s"
+        log_filter = SummarizeDecodeErrors(interval=60)
+        with patch("pont.time.monotonic", return_value=log_filter.last + 10):
+            self.assertFalse(log_filter.filter(record(decode)))
+        self.assertTrue(log_filter.filter(record("autre avertissement")))
+        with patch("pont.time.monotonic", return_value=log_filter.last + 61):
+            with self.assertLogs("pont", logging.INFO) as logs:
+                self.assertFalse(log_filter.filter(record(decode)))
+        self.assertIn("2 images illisibles", logs.output[0])
+        self.assertEqual(log_filter.count, 0)
 
 
 class MixerTests(unittest.IsolatedAsyncioTestCase):

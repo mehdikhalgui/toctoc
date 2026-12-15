@@ -37,7 +37,7 @@ Le micro et la webcam du PC ne sont pas utilisés par le script. S'ils sont acti
 | `--talk-stream` | `sonnette_brut` | Flux possédant le canal vers le haut-parleur |
 | `--livekit-url` | `wss://livekit.okyto.fr` | Adresse de signalisation LiveKit |
 | `--probe` | désactivé | Vérification de réception uniquement, sans jeton LiveKit ni canal de parole |
-| `--logs-webrtc` | désactivé | Affiche les messages internes de libwebrtc (STUN, SDP, codecs), masqués par défaut car très nombreux et presque toujours bénins |
+| `--logs-webrtc` | désactivé | Affiche les messages internes de libwebrtc (STUN, SDP, codecs), masqués par défaut car très nombreux et presque toujours bénins. Affiche aussi chaque `failed to decode H264 frame` d'aiortc : par défaut, ces erreurs sont seulement comptées dans un résumé `Vidéo : N images illisibles ignorées` au plus une fois par minute. Une image incomplète (paquet perdu) est jetée et une image clé est redemandée : au pire, l'aperçu saccade brièvement |
 
 Le nom de la salle n'est pas un argument du script : il est contenu dans le jeton. L'URL LiveKit sert à établir la connexion ; les adresses utilisées ensuite pour les médias sont annoncées par le serveur. Utiliser une URL locale ne garantit donc pas que les médias contourneront le VPS.
 

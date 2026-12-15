@@ -32,6 +32,30 @@ class HideLibwebrtc(logging.Filter):
         return not (isinstance(record.args, tuple) and record.args[:1] == ("libwebrtc",))
 
 
+class SummarizeDecodeErrors(logging.Filter):
+    """Remplace les erreurs de décodage d'aiortc par un résumé périodique.
+
+    Une image illisible (paquet perdu) est jetée et aiortc redemande aussitôt une image clé.
+    """
+
+    def __init__(self, interval=60):
+        super().__init__()
+        self.interval = interval
+        self.count = 0
+        self.last = time.monotonic()
+
+    def filter(self, record):
+        if "failed to decode" not in str(record.msg):
+            return True
+        self.count += 1
+        now = time.monotonic()
+        if now - self.last >= self.interval:
+            LOG.info("Vidéo : %s images illisibles ignorées depuis %.0f s", self.count, now - self.last)
+            self.count = 0
+            self.last = now
+        return False
+
+
 class MixerTrack(MediaStreamTrack):
     kind = "audio"
 
@@ -535,13 +559,14 @@ def main():
     parser.add_argument("--serve", action="store_true", help="attendre les appels envoyés par Home Assistant")
     parser.add_argument("--host", default="0.0.0.0", help="adresse d'écoute du mode --serve")
     parser.add_argument("--port", type=int, default=8790, help="port d'écoute du mode --serve")
-    parser.add_argument("--logs-webrtc", action="store_true", help="afficher les messages internes de libwebrtc")
+    parser.add_argument("--logs-webrtc", action="store_true", help="afficher les messages internes de libwebrtc et chaque erreur de décodage vidéo")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("aioice").setLevel(logging.WARNING)
     logging.getLogger("livekit").setLevel(logging.WARNING)
     if not args.logs_webrtc:
         logging.getLogger("livekit").addFilter(HideLibwebrtc())
+        logging.getLogger("aiortc.rtcrtpreceiver").addFilter(SummarizeDecodeErrors())
     try:
         asyncio.run(serve(args) if args.serve else run(args))
     except KeyboardInterrupt:

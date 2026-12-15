@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import voluptuous as vol
 
+from homeassistant.auth.models import User
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, Platform
@@ -57,6 +59,7 @@ type TocTocConfigEntry = ConfigEntry[TocTocData]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the join API, shared by all config entries."""
     websocket_api.async_register_command(hass, ws_join)
+    websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_subscribe)
     if "frontend" in hass.config.components:
         await async_register_frontend(hass)
@@ -100,12 +103,33 @@ def ws_join(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Give the connected user a token for the intercom's active call."""
+    _send_access(hass, connection, msg, Intercom.join_info)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "toctoc/preview", vol.Required("intercom_id"): str}
+)
+@callback
+def ws_preview(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Give the connected user a token to watch the active call's video without answering."""
+    _send_access(hass, connection, msg, Intercom.preview_info)
+
+
+@callback
+def _send_access(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    access: Callable[[Intercom, User], dict[str, str]],
+) -> None:
     intercom = find_intercom(hass, msg["intercom_id"])
     if intercom is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Interphone inconnu")
         return
     try:
-        connection.send_result(msg["id"], intercom.join_info(connection.user))
+        connection.send_result(msg["id"], access(intercom, connection.user))
     except HomeAssistantError as err:
         connection.send_error(msg["id"], "no_active_call", str(err))
 

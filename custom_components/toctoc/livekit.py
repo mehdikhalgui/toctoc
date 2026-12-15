@@ -63,23 +63,28 @@ class LiveKitClient:
         self.api_secret = api_secret
 
     def token(
-        self, identity: str, room: str, ttl: int, name: str | None = None
+        self,
+        identity: str,
+        room: str,
+        ttl: int,
+        name: str | None = None,
+        *,
+        viewer: bool = False,
     ) -> str:
-        """Create a token allowing a participant to join one room."""
-        return create_token(
-            self.api_key,
-            self.api_secret,
-            identity,
-            {
-                "roomJoin": True,
-                "room": room,
-                "canPublish": True,
-                "canSubscribe": True,
-                "canPublishData": True,
-            },
-            ttl,
-            name,
-        )
+        """Create a token allowing a participant to join one room.
+
+        A viewer only receives media, and is hidden from the other participants.
+        """
+        grants: dict[str, Any] = {
+            "roomJoin": True,
+            "room": room,
+            "canPublish": not viewer,
+            "canSubscribe": True,
+            "canPublishData": not viewer,
+        }
+        if viewer:
+            grants["hidden"] = True
+        return create_token(self.api_key, self.api_secret, identity, grants, ttl, name)
 
     async def _call(
         self, method: str, video: dict[str, Any], body: dict[str, Any]

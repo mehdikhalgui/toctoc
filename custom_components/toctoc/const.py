@@ -24,6 +24,7 @@ CONF_ANSWER_WITH: Final = "answer_with"
 ANSWER_HA: Final = "ha"
 ANSWER_MEET: Final = "meet"
 CONF_RING_WHEN_SILENT: Final = "ring_when_silent"
+CONF_HAS_SCREEN: Final = "has_screen"
 
 DEFAULT_RING_TIMEOUT: Final = 30
 MAX_CALL_DURATION: Final = 2 * 3600

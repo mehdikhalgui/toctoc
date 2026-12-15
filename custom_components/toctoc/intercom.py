@@ -40,6 +40,7 @@ from .const import (
     CONF_AUDIO_STREAM,
     CONF_CAMERA_ENTITY,
     CONF_GO2RTC_URL,
+    CONF_HAS_SCREEN,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
     CONF_RING_TIMEOUT,
@@ -74,6 +75,8 @@ _LOGGER = logging.getLogger(__name__)
 # Entities whose state is the timestamp of the last press: any new value is a press.
 TIMESTAMP_DOMAINS = {"event", "button", "input_button"}
 USER_IDENTITY_PREFIX = "ha-"
+# Pages showing the image while it rings: they do not answer the call.
+VIEWER_IDENTITY_PREFIX = "apercu-"
 
 
 def user_id_of(identity: str) -> str:
@@ -91,6 +94,8 @@ class Call:
     answered_by: str | None = None
     participants: list[str] = field(default_factory=list)
     unsubs: list[CALLBACK_TYPE] = field(default_factory=list)
+    ring_timer: CALLBACK_TYPE | None = None
+    presses: int = 1
     phones: list[Phone] = field(default_factory=list)
     phones_task: asyncio.Task[None] | None = None
 
@@ -180,9 +185,11 @@ class Intercom:
             "name": self.name,
             "state": self.state,
             "camera": self.config.get(CONF_CAMERA_ENTITY),
+            "screen": self.config.get(CONF_HAS_SCREEN, False),
             "room": call.room if call else None,
             "started": call.started.isoformat() if call else None,
             "answered_by": call.answered_by if call else None,
+            "presses": call.presses if call else 0,
             "participants": list(call.participants) if call else [],
             "last_call": self.last_call,
         }
@@ -207,16 +214,23 @@ class Intercom:
             self.hass.async_create_task(self.async_ring(), eager_start=True)
 
     async def async_ring(self) -> bool:
-        """Start a call unless one is already active."""
-        if self.call is not None:
-            _LOGGER.debug("%s : appel déjà actif, nouvel appui ignoré", self.name)
+        """Start a call, or ring again everywhere if the call is still ringing."""
+        call = self.call
+        if call is not None:
+            if call.answered:
+                _LOGGER.debug("%s : appel en cours, nouvel appui ignoré", self.name)
+                return False
+            call.presses += 1
+            _LOGGER.info("%s : nouvel appui, l'appel sonne à nouveau", self.name)
+            self._start_ring_timer(call)
+            self._notify()
+            self._ring_phones(call)
             return False
         now = dt_util.utcnow()
         call = Call(room=f"{DOMAIN}-{slugify(self.name)}-{now:%Y%m%d%H%M%S}", started=now)
         self.call = call
-        timeout = self.config.get(CONF_RING_TIMEOUT, DEFAULT_RING_TIMEOUT)
+        self._start_ring_timer(call)
         call.unsubs += [
-            async_call_later(self.hass, timeout, self._on_ring_timeout),
             async_call_later(self.hass, MAX_CALL_DURATION, self._on_max_duration),
             async_track_time_interval(
                 self.hass, self._async_poll, timedelta(seconds=POLL_INTERVAL)
@@ -224,16 +238,29 @@ class Intercom:
         ]
         _LOGGER.info("%s : appel démarré dans la salle %s", self.name, call.room)
         self._notify(EVENT_STARTED, {"salle": call.room})
-        if self.phones:
-            phones = self.phones
-
-            async def ring_phones() -> None:
-                call.phones = await phones.ring(lambda user: self._answer_url(call, user))
-
-            self._update_phones(call, ring_phones)
+        self._ring_phones(call)
         if self.bridge:
             await self._async_start_bridge(call)
         return True
+
+    @callback
+    def _start_ring_timer(self, call: Call) -> None:
+        """(Re)start the delay after which an unanswered call is missed."""
+        if call.ring_timer:
+            call.ring_timer()
+        timeout = self.config.get(CONF_RING_TIMEOUT, DEFAULT_RING_TIMEOUT)
+        call.ring_timer = async_call_later(self.hass, timeout, self._on_ring_timeout)
+
+    @callback
+    def _ring_phones(self, call: Call) -> None:
+        if not self.phones:
+            return
+        phones = self.phones
+
+        async def ring_phones() -> None:
+            call.phones = await phones.ring(lambda user: self._answer_url(call, user))
+
+        self._update_phones(call, ring_phones)
 
     @callback
     def _update_phones(self, call: Call, step: Callable[[], Awaitable[None]]) -> None:
@@ -290,7 +317,12 @@ class Intercom:
             self._polling = False
         if self.call is not call:
             return
-        others = [p for p in participants if p.get("identity") != BRIDGE_IDENTITY]
+        others = [
+            p
+            for p in participants
+            if p.get("identity") != BRIDGE_IDENTITY
+            and not p.get("identity", "").startswith(VIEWER_IDENTITY_PREFIX)
+        ]
         names = [p.get("name") or p.get("identity", "") for p in others]
         if names == call.participants:
             return
@@ -320,6 +352,8 @@ class Intercom:
         self.call = None
         for unsub in call.unsubs:
             unsub()
+        if call.ring_timer:
+            call.ring_timer()
         ended = dt_util.utcnow()
         if result == RESULT_ENDED and not call.answered:
             result = RESULT_CANCELLED
@@ -351,18 +385,35 @@ class Intercom:
         except LiveKitError as err:
             _LOGGER.warning("%s : fermeture de la salle impossible : %s", self.name, err)
 
-    def join_info(self, user: User) -> dict[str, str]:
-        """Give an authenticated HA user what is needed to join the active call."""
+    def _check_user(self, user: User) -> Call:
         if user.system_generated or not user.is_active:
             raise HomeAssistantError("Seuls les utilisateurs Home Assistant peuvent rejoindre un appel")
         if self.call is None:
             raise HomeAssistantError(f"Aucun appel en cours pour {self.name}")
-        token = self._token(self.call, user)
+        return self.call
+
+    def join_info(self, user: User) -> dict[str, str]:
+        """Give an authenticated HA user what is needed to join the active call."""
+        call = self._check_user(user)
+        token = self._token(call, user)
         return {
             "url": self.livekit.url,
             "token": token,
-            "room": self.call.room,
-            "meet_url": self._meet_url(self.call, user, token),
+            "room": call.room,
+            "meet_url": self._meet_url(call, user, token),
+        }
+
+    def preview_info(self, user: User) -> dict[str, str]:
+        """Give an authenticated HA user a token to watch the doorbell video, without answering."""
+        call = self._check_user(user)
+        identity = f"{VIEWER_IDENTITY_PREFIX}{user.id}-{secrets.token_hex(3)}"
+        return {
+            "url": self.livekit.url,
+            "token": self.livekit.token(
+                identity, call.room, PARTICIPANT_TOKEN_TTL, user.name, viewer=True
+            ),
+            "room": call.room,
+            "bridge": BRIDGE_IDENTITY,
         }
 
     def _token(self, call: Call, user: User) -> str:

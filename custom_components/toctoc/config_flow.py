@@ -44,6 +44,7 @@ from .const import (
     CONF_BRIDGE_URL,
     CONF_CAMERA_ENTITY,
     CONF_GO2RTC_URL,
+    CONF_HAS_SCREEN,
     CONF_LIVEKIT_URL,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
@@ -185,6 +186,7 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
                 )
             ),
             key(CONF_RING_WHEN_SILENT, False, False): BooleanSelector(),
+            key(CONF_HAS_SCREEN, False, False): BooleanSelector(),
         }
     )
 

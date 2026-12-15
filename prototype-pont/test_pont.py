@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import time
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
 
-from pont import HideLibwebrtc, MixerTrack, SAMPLES, create_app
+from pont import HideLibwebrtc, MixerTrack, SAMPLES, create_app, finish, force_exit_after, watch_loop
 
 
 class LogFilterTests(unittest.TestCase):
@@ -108,6 +110,89 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         resp = await self.client.get("/sante", headers=self.auth)
         self.assertEqual((await resp.json())["appels"], ["nouvelle"])
         self.assertEqual(len(self.cancelled), 1)
+
+    async def test_stop_does_not_wait_for_a_slow_bridge(self):
+        release = asyncio.Event()
+
+        async def slow_bridge(session, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await finish(asyncio.ensure_future(release.wait()))
+
+        client = TestClient(TestServer(create_app("secret", None, slow_bridge)))
+        await client.start_server()
+        try:
+            with patch("pont.STOP_WAIT", 0.1):
+                await client.post("/appels", json=call("lente"), headers=self.auth)
+                await asyncio.sleep(0)
+                resp = await asyncio.wait_for(
+                    client.delete("/appels/lente", headers=self.auth), 2
+                )
+                self.assertEqual(resp.status, 204)
+                resp = await asyncio.wait_for(
+                    client.post("/appels", json=call("suivante"), headers=self.auth), 2
+                )
+                self.assertEqual(resp.status, 201)
+        finally:
+            release.set()
+            await client.close()
+
+    async def test_shutdown_stops_slow_calls_together(self):
+        release = asyncio.Event()
+
+        async def slow_bridge(session, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await finish(asyncio.ensure_future(release.wait()))
+
+        client = TestClient(TestServer(create_app("secret", None, slow_bridge)))
+        await client.start_server()
+        try:
+            with patch("pont.STOP_WAIT", 0.3):
+                for room in ("a", "b", "c"):
+                    await client.post("/appels", json=call(room, talk_stream=room), headers=self.auth)
+                await asyncio.sleep(0)
+                start = time.monotonic()
+                await client.close()
+                self.assertLess(time.monotonic() - start, 0.6)
+        finally:
+            release.set()
+            await client.close()
+
+
+class ForceExitTests(unittest.TestCase):
+    def test_exits_when_shutdown_is_blocked(self):
+        codes = []
+        with self.assertLogs("pont", logging.WARNING) as logs:
+            force_exit_after(0.05, exit=codes.append).join(1)
+        self.assertEqual(codes, [1])
+        self.assertIn("fermeture forcée", logs.output[0])
+
+class FinishTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_caller_still_waits_for_the_task(self):
+        release = asyncio.Event()
+        task = asyncio.ensure_future(release.wait())
+        waiter = asyncio.ensure_future(finish(task))
+        await asyncio.sleep(0)
+        waiter.cancel()
+        await asyncio.sleep(0)
+        self.assertFalse(waiter.done())
+        release.set()
+        await waiter
+        self.assertTrue(task.done())
+
+
+class WatchLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reports_a_blocked_loop(self):
+        watchdog = asyncio.ensure_future(watch_loop(interval=0.05, threshold=0.2))
+        await asyncio.sleep(0.1)
+        with self.assertLogs("pont", logging.WARNING) as logs:
+            time.sleep(0.4)
+            await asyncio.sleep(0.1)
+        watchdog.cancel()
+        self.assertIn("Pont figé", logs.output[0])
 
 
 if __name__ == "__main__":

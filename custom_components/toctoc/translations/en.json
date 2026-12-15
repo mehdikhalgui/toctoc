@@ -63,14 +63,16 @@
             "notify_persons": "People to notify",
             "notify_devices": "Phones",
             "answer_with": "Answer button opens",
-            "ring_when_silent": "Ring even in silent mode"
+            "ring_when_silent": "Ring even in silent mode",
+            "has_screen": "Screen at the doorbell"
           },
           "data_description": {
             "go2rtc_url": "For example http://192.168.1.202:5000 for Frigate's go2rtc. Leave empty for an intercom without bridge.",
             "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
             "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
-            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android)."
+            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor."
           }
         },
         "reconfigure": {
@@ -87,13 +89,15 @@
             "notify_persons": "People to notify",
             "notify_devices": "Phones",
             "answer_with": "Answer button opens",
-            "ring_when_silent": "Ring even in silent mode"
+            "ring_when_silent": "Ring even in silent mode",
+            "has_screen": "Screen at the doorbell"
           },
           "data_description": {
             "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
             "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
-            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android)."
+            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor."
           }
         }
       },

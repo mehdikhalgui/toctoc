@@ -106,7 +106,14 @@ async def test_unanswered_call_is_missed(
     sensor = entity_id(hass, "sensor", "call_state")
     await ring(hass)
     livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
-    await advance(hass, freezer, 31)
+
+    # A new press while ringing restarts the ring timeout.
+    await advance(hass, freezer, 20)
+    await ring(hass)
+    await advance(hass, freezer, 20)
+    assert hass.states.get(sensor).state == "ringing"
+
+    await advance(hass, freezer, 11)
 
     state = hass.states.get(sensor)
     assert state.state == "idle"
@@ -164,6 +171,36 @@ async def test_join_over_websocket(
 
     await client.send_json_auto_id({"type": "toctoc/join", "intercom_id": "inconnu"})
     assert (await client.receive_json())["error"]["code"] == "not_found"
+
+
+async def test_preview_watches_without_answering(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
+    hass_ws_client: WebSocketGenerator,
+    hass_admin_user: MockUser,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    sensor = entity_id(hass, "sensor", "call_state")
+    client = await hass_ws_client(hass)
+    await ring(hass)
+    await client.send_json_auto_id({"type": "toctoc/preview", "intercom_id": "porte"})
+    result = (await client.receive_json())["result"]
+    claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
+    assert result["bridge"] == BRIDGE_IDENTITY
+    assert claims["video"]["room"] == hass.states.get(sensor).attributes["salle"]
+    assert claims["video"]["canPublish"] is False
+    assert claims["video"]["canPublishData"] is False
+    assert claims["video"]["hidden"] is True
+
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": claims["sub"], "name": "Mehdi"},
+    ]
+    await advance(hass, freezer, 3)
+    assert hass.states.get(sensor).state == "ringing"
+    await advance(hass, freezer, 30)
+    assert hass.states.get(sensor).attributes["dernier_appel"]["resultat"] == "manque"
 
 
 async def test_subscribe_follows_calls_for_non_admin(

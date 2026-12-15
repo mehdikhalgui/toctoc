@@ -18,7 +18,7 @@ LiveKit relaie les pistes audio/vidéo entre les membres d'une **salle** ; il ne
 3. Il décode la vidéo, la réduit à une largeur maximale de 640 pixels, puis la publie dans LiveKit. Il convertit le son de la sonnette en audio mono à 48 kHz et le publie séparément.
 4. Il reçoit les pistes audio des autres participants et additionne leurs échantillons par blocs de 20 ms. Il limite les valeurs pour éviter un débordement numérique ; des voix très fortes peuvent néanmoins saturer.
 5. Il envoie ce mélange par une troisième connexion WebRTC vers le canal de parole de `sonnette_brut`. go2rtc assure ensuite la liaison avec le haut-parleur de la sonnette.
-6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit. Il ne supprime pas le serveur ni sa configuration.
+6. Avec **Ctrl+C**, il ferme ses connexions Frigate et LiveKit. Il ne supprime pas le serveur ni sa configuration. Un seul Ctrl+C suffit : en mode `--serve`, si la fermeture reste bloquée, le pont s'arrête de force au bout de 10 s (`Arrêt bloqué depuis 10 s : fermeture forcée`). Pendant une sélection de texte dans le terminal, Ctrl+C copie le texte au lieu d'arrêter le pont.
 
 ```text
 Sonnette -> Frigate/go2rtc -> pont sur le PC -> LiveKit -> participants
@@ -115,6 +115,7 @@ Si une étape échoue, noter laquelle et les messages affichés, sans copier de 
    ```
 
    Un événement `participant active` pour `pont` confirme son arrivée ; `mediaTrack published` confirme la publication d'une piste, pas le son réellement entendu. `CLIENT_REQUEST_LEAVE` indique un départ demandé côté client, qui peut notamment correspondre à un Ctrl+C.
+5. Un message `Pont figé pendant N s` signifie que le pont n'a rien traité pendant ce temps (requêtes de HA, son, vidéo). Sous Windows, une sélection de texte dans la fenêtre du terminal met en pause le programme qui y écrit : le pont désactive l'édition rapide au démarrage en mode `--serve`, mais si le titre de la fenêtre commence par « Sélectionner », appuyer sur Échap.
 
 Retirer les jetons, secrets et informations sensibles avant de partager un journal.
 
@@ -142,3 +143,5 @@ New-NetFirewallRule -DisplayName "TocToc pont" -Direction Inbound -Protocol TCP 
 | `GET /sante` | Liste les appels en cours |
 
 Les flux go2rtc sont envoyés par HA pour chaque appel ; les options `--frigate-url` et `--*-stream` ne servent qu'au mode manuel.
+
+`DELETE` répond en 5 s au plus, même si LiveKit tarde à fermer les flux : le nettoyage continue en arrière-plan. Une connexion à LiveKit en cours n'est jamais interrompue (le SDK LiveKit arrête le processus dans ce cas) ; elle est limitée à 15 s.

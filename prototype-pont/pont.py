@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import logging
 import os
+import threading
 import time
 from fractions import Fraction
 from getpass import getpass
@@ -17,6 +18,10 @@ from livekit import rtc
 
 RATE = 48000
 SAMPLES = 960
+CONNECT_TIMEOUT = 15
+CLOSE_TIMEOUT = 3
+STOP_WAIT = 5
+SHUTDOWN_WAIT = 10
 LOG = logging.getLogger("pont")
 
 
@@ -109,7 +114,21 @@ async def receive_participant(track, sid, mixer, name):
                 queue.put_nowait(chunk)
     finally:
         mixer.remove(sid)
-        await stream.aclose()
+        # aclose() attend la fin du flux natif, qui peut prendre des minutes quand la salle a disparu.
+        try:
+            await asyncio.wait_for(stream.aclose(), CLOSE_TIMEOUT)
+        except TimeoutError:
+            LOG.info("Flux du micro %s fermé sans attendre LiveKit", name)
+
+
+async def finish(task):
+    """Attend la fin d'une tâche, même si l'appelant est annulé entre-temps."""
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            pass
+    return task
 
 
 async def read_signaling(ws, pc, answered):
@@ -227,6 +246,7 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
     tasks = set()
     connections = []
     room = None
+    connecting = None
     mixer = MixerTrack()
     received = set()
     ready = asyncio.Event()
@@ -278,7 +298,12 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
                 LOG.info("Déconnecté de LiveKit : %s", reason)
                 ready.set()
 
-            await room.connect(livekit_url, token)
+            # LiveKit arrête tout le processus si une connexion est abandonnée en cours de route :
+            # un appel annulé laisse la connexion aboutir, puis se déconnecte.
+            connecting = asyncio.create_task(
+                room.connect(livekit_url, token, rtc.RoomOptions(connect_timeout=CONNECT_TIMEOUT))
+            )
+            await asyncio.shield(connecting)
             LOG.info("Connecté à la salle LiveKit : %s", room.name)
 
         pc, ws, reader = await connect_go2rtc(
@@ -327,9 +352,14 @@ async def run_bridge(session, *, livekit_url, token, frigate_url, video_stream,
             await ws.close()
             await pc.close()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.wait(tasks, timeout=CLOSE_TIMEOUT)
+        if connecting:
+            await finish(connecting)
         if room:
-            await room.disconnect()
+            try:
+                await asyncio.wait_for(room.disconnect(), CLOSE_TIMEOUT)
+            except TimeoutError:
+                LOG.warning("Déconnexion LiveKit trop longue : abandonnée")
 
 
 async def run(args):
@@ -369,7 +399,8 @@ def create_app(secret, session, bridge=run_bridge):
         entry = calls.pop(room, None)
         if entry:
             entry["task"].cancel()
-            await asyncio.gather(entry["task"], return_exceptions=True)
+            # HA abandonne au bout de 10 s : la fin de la fermeture continue en arrière-plan.
+            await asyncio.wait({entry["task"]}, timeout=STOP_WAIT)
         return entry is not None
 
     def finished(room, task):
@@ -422,8 +453,7 @@ def create_app(secret, session, bridge=run_bridge):
         return web.json_response({"appels": sorted(calls)})
 
     async def shutdown(app):
-        for room in list(calls):
-            await stop_call(room)
+        await asyncio.gather(*(stop_call(room) for room in list(calls)))
 
     app = web.Application(middlewares=[require_secret])
     app.router.add_post("/appels", start)
@@ -433,12 +463,53 @@ def create_app(secret, session, bridge=run_bridge):
     return app
 
 
+async def watch_loop(interval=1.0, threshold=2.0):
+    """Signale les moments où la boucle du pont reste bloquée : appels et flux sont alors figés."""
+    loop = asyncio.get_running_loop()
+    while True:
+        start = loop.time()
+        await asyncio.sleep(interval)
+        late = loop.time() - start - interval
+        if late >= threshold:
+            LOG.warning("Pont figé pendant %.0f s : appels et flux suspendus", late)
+
+
+def disable_quick_edit():
+    """Sous Windows, un clic dans la console met en pause le programme qui y écrit : on l'empêche."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.GetStdHandle(-10)
+    mode = ctypes.c_uint32()
+    if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+        quick_edit, extended_flags = 0x40, 0x80
+        kernel32.SetConsoleMode(handle, (mode.value & ~quick_edit) | extended_flags)
+
+
+def force_exit_after(delay, exit=os._exit):
+    """Termine le processus si l'arrêt reste bloqué (fermeture LiveKit ou WebRTC figée)."""
+    def stop():
+        time.sleep(delay)
+        LOG.warning("Arrêt bloqué depuis %s s : fermeture forcée", delay)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        exit(1)
+
+    thread = threading.Thread(target=stop, name="arret-force", daemon=True)
+    thread.start()
+    return thread
+
+
 async def serve(args):
     secret = os.environ.get("TOCTOC_PONT_SECRET") or getpass(
         "Secret partagé avec Home Assistant (saisie masquée) : "
     ).strip()
     if not secret:
         raise ValueError("Le secret partagé est obligatoire")
+    disable_quick_edit()
+    watchdog = asyncio.create_task(watch_loop())
     async with aiohttp.ClientSession() as session:
         runner = web.AppRunner(create_app(secret, session))
         await runner.setup()
@@ -447,6 +518,9 @@ async def serve(args):
         try:
             await asyncio.Event().wait()
         finally:
+            LOG.info("Arrêt du pont en cours (au plus %s s)", SHUTDOWN_WAIT)
+            force_exit_after(SHUTDOWN_WAIT)
+            watchdog.cancel()
             await runner.cleanup()
 
 
@@ -463,7 +537,7 @@ def main():
     parser.add_argument("--port", type=int, default=8790, help="port d'écoute du mode --serve")
     parser.add_argument("--logs-webrtc", action="store_true", help="afficher les messages internes de libwebrtc")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("aioice").setLevel(logging.WARNING)
     logging.getLogger("livekit").setLevel(logging.WARNING)
     if not args.logs_webrtc:

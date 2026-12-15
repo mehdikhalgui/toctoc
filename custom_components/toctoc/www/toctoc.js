@@ -5,7 +5,9 @@ const STATIC_URL = new URL(".", import.meta.url).href;
 const PANEL_PATH = "/toctoc";
 const ANSWER_QUERY = "repondre";
 const RING_KEY = "toctoc.sonnerie";
+const SPEAKER_KEY = "toctoc.hautparleur";
 const DISMISSED_KEY = "toctoc.ignores";
+const PRESS_GRACE_MS = 1000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const getHass = () => document.querySelector("home-assistant")?.hass;
@@ -42,6 +44,7 @@ class Sounds {
     this.ctx = null;
     this.mode = null;
     this.timer = null;
+    this.tones = new Set();
     const unlock = () => this._context();
     for (const name of ["pointerdown", "keydown", "touchstart"]) {
       window.addEventListener(name, unlock, { capture: true, passive: true });
@@ -69,6 +72,8 @@ class Sounds {
     osc.connect(gain).connect(this.ctx.destination);
     osc.start(start);
     osc.stop(start + duration);
+    this.tones.add(osc);
+    osc.onended = () => this.tones.delete(osc);
   }
 
   _play() {
@@ -91,6 +96,16 @@ class Sounds {
     this.mode = mode;
     clearInterval(this.timer);
     this.timer = null;
+    // Cut the tones already scheduled so the ring stops at once.
+    for (const osc of this.tones) {
+      try {
+        osc.stop();
+      } catch (err) {
+        // Not started yet in some browsers: disconnecting silences it.
+      }
+      osc.disconnect();
+    }
+    this.tones.clear();
     if (mode) {
       this._play();
       this.timer = setInterval(() => this._play(), mode === "ring" ? 3000 : 6000);
@@ -106,6 +121,10 @@ class TocToc extends EventTarget {
     this.summary = null;
     this.pendingAnswer = null;
     this.shown = new Set();
+    this.lastPress = new Map();
+    this.previews = new Map();
+    this.views = new Set();
+    this._previewsQueued = false;
     this.sounds = new Sounds();
     this.dismissed = JSON.parse(sessionStorage.getItem(DISMISSED_KEY) || "[]");
     this.audioBox = document.createElement("div");
@@ -120,6 +139,15 @@ class TocToc extends EventTarget {
 
   set ringHere(value) {
     localStorage.setItem(RING_KEY, value ? "oui" : "non");
+    this._update();
+  }
+
+  get speakerFirst() {
+    return localStorage.getItem(SPEAKER_KEY) !== "non";
+  }
+
+  set speakerFirst(value) {
+    localStorage.setItem(SPEAKER_KEY, value ? "oui" : "non");
     this._update();
   }
 
@@ -168,6 +196,9 @@ class TocToc extends EventTarget {
     this.intercoms = new Map(list.map((info) => [info.id, info]));
     for (const info of list) {
       const before = previous.get(info.id);
+      if (before && info.room && info.room === before.room && info.presses > before.presses) {
+        this.lastPress.set(info.id, Date.now());
+      }
       if (info.state !== "idle" && this.summary?.id === info.id) this.summary = null;
       if (
         before?.state !== "idle" &&
@@ -190,8 +221,13 @@ class TocToc extends EventTarget {
     this._update();
   }
 
+  // A refusal only covers the presses seen so far: a new press rings again.
+  _dismissKey(info, presses = info.presses ?? 1) {
+    return `${info.room}#${presses}`;
+  }
+
   isDismissed(info) {
-    return !!info.room && this.dismissed.includes(info.room);
+    return !!info.room && this.dismissed.includes(this._dismissKey(info));
   }
 
   // Intercoms this device rings for, in configuration order.
@@ -205,7 +241,10 @@ class TocToc extends EventTarget {
   dismiss(id) {
     const info = this.intercoms.get(id);
     if (info?.room) {
-      this.dismissed = [...this.dismissed.filter((room) => room !== info.room), info.room].slice(-20);
+      // A press that came just before the click was probably not seen: keep ringing for it.
+      const recent = Date.now() - (this.lastPress.get(id) ?? 0) < PRESS_GRACE_MS;
+      const key = this._dismissKey(info, (info.presses ?? 1) - (recent ? 1 : 0));
+      this.dismissed = [...this.dismissed.filter((k) => k !== key), key].slice(-20);
       sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(this.dismissed));
     }
     if (this.summary?.id === id) this.summary = null;
@@ -230,6 +269,8 @@ class TocToc extends EventTarget {
       error: null,
       micOn: false,
       micError: null,
+      speakerOn: this.speakerFirst,
+      camOn: false,
       audioBlocked: false,
       video: null,
       lk: null,
@@ -251,7 +292,9 @@ class TocToc extends EventTarget {
           if (track.kind === "video") {
             session.video = track;
           } else if (track.kind === "audio") {
-            this.audioBox.append(track.attach());
+            const element = track.attach();
+            element.muted = !session.speakerOn;
+            this.audioBox.append(element);
           }
           this._update();
         })
@@ -318,17 +361,38 @@ class TocToc extends EventTarget {
     try {
       await session.lk.localParticipant.setMicrophoneEnabled(!session.micOn);
       session.micOn = !session.micOn;
+      session.micError = null;
     } catch (err) {
       session.micError = "Micro refusé ou indisponible : vous écoutez sans parler.";
     }
     this._update();
   }
 
-  async startAudio() {
+  // Sound of the call on this device. A browser that blocked autoplay is unlocked by this click.
+  async toggleSpeaker() {
     const session = this.session;
     if (!session?.lk) return;
-    await session.lk.startAudio();
-    session.audioBlocked = !session.lk.canPlaybackAudio;
+    if (session.audioBlocked) {
+      session.speakerOn = true;
+      await session.lk.startAudio();
+      session.audioBlocked = !session.lk.canPlaybackAudio;
+    } else {
+      session.speakerOn = !session.speakerOn;
+    }
+    for (const element of this.audioBox.querySelectorAll("audio")) element.muted = !session.speakerOn;
+    this._update();
+  }
+
+  // Shows this device's camera to the visitor, for a doorbell with a screen.
+  async toggleCamera() {
+    const session = this.session;
+    if (!session?.lk) return;
+    try {
+      await session.lk.localParticipant.setCameraEnabled(!session.camOn);
+      session.camOn = !session.camOn;
+    } catch (err) {
+      session.micError = "Caméra refusée ou indisponible.";
+    }
     this._update();
   }
 
@@ -348,6 +412,80 @@ class TocToc extends EventTarget {
     const ringing = alerting.some((info) => info.state === "ringing");
     this.sounds.set(ringing ? "ring" : alerting.length ? "beep" : null);
     this.dispatchEvent(new Event("change"));
+    this.schedulePreviews();
+  }
+
+  // Image of the doorbell before answering: a hidden LiveKit connection that only receives the
+  // bridge's video. It stays open while answering, until the call's own video arrives.
+  schedulePreviews() {
+    if (this._previewsQueued) return;
+    this._previewsQueued = true;
+    queueMicrotask(() => {
+      this._previewsQueued = false;
+      this._syncPreviews();
+    });
+  }
+
+  _syncPreviews() {
+    const wanted = new Set();
+    for (const view of this.views) {
+      const info = view.intercomId && this.intercoms.get(view.intercomId);
+      if (info && info.state !== "idle" && !(this.session?.id === info.id && this.session.video)) {
+        wanted.add(info.id);
+      }
+    }
+    for (const [id, preview] of this.previews) {
+      if (!wanted.has(id) || preview.room !== this.intercoms.get(id)?.room) this._closePreview(id);
+    }
+    for (const id of wanted) if (!this.previews.has(id)) this._openPreview(id);
+  }
+
+  async _openPreview(id) {
+    // An entry is kept after a failure, so the preview is not retried in a loop during this call.
+    const preview = { room: this.intercoms.get(id).room, lk: null, video: null };
+    this.previews.set(id, preview);
+    try {
+      const hass = await waitHass();
+      const [access, LK] = await Promise.all([
+        hass.connection.sendMessagePromise({ type: "toctoc/preview", intercom_id: id }),
+        loadLiveKit(),
+      ]);
+      if (this.previews.get(id) !== preview) return;
+      const room = new LK.Room({ adaptiveStream: true });
+      preview.lk = room;
+      const subscribe = (publication, participant) => {
+        if (participant.identity === access.bridge && publication.kind === "video") {
+          publication.setSubscribed(true);
+        }
+      };
+      room
+        .on(LK.RoomEvent.TrackPublished, subscribe)
+        .on(LK.RoomEvent.TrackSubscribed, (track) => {
+          preview.video = track;
+          this.dispatchEvent(new Event("change"));
+        })
+        .on(LK.RoomEvent.TrackUnsubscribed, (track) => {
+          if (preview.video === track) preview.video = null;
+          this.dispatchEvent(new Event("change"));
+        });
+      await room.connect(access.url, access.token, { autoSubscribe: false });
+      if (this.previews.get(id) !== preview) {
+        room.disconnect();
+        return;
+      }
+      for (const participant of room.remoteParticipants.values()) {
+        for (const publication of participant.trackPublications.values()) subscribe(publication, participant);
+      }
+    } catch (err) {
+      console.warn("TocToc : aperçu de la sonnette indisponible", err);
+    }
+  }
+
+  _closePreview(id) {
+    const preview = this.previews.get(id);
+    this.previews.delete(id);
+    preview?.lk?.disconnect();
+    if (preview?.video) this.dispatchEvent(new Event("change"));
   }
 }
 
@@ -366,12 +504,17 @@ const VIEW_STYLE = `
   .status { margin-top: 8px; font-weight: 500; }
   .detail { color: var(--secondary-text-color); font-size: 0.9em; margin-top: 2px; }
   .detail.error { color: var(--error-color, #db4437); }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 16px; }
   .actions:empty { display: none; }
-  button { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 16px; border: none; border-radius: 22px; font: inherit; font-weight: 500; cursor: pointer; color: #fff; background: var(--primary-color, #03a9f4); }
-  button.answer { background: var(--success-color, #43a047); }
-  button.hangup { background: var(--error-color, #db4437); }
-  button.neutral { background: var(--secondary-background-color, #e0e0e0); color: var(--primary-text-color, #212121); }
+  button { flex: none; width: 56px; height: 56px; padding: 0; border: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; --mdc-icon-size: 28px; color: var(--primary-text-color, #212121); background: var(--secondary-background-color, #e0e0e0); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2); transition: filter 0.15s; }
+  button:hover { filter: brightness(1.1); }
+  button:focus-visible { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 2px; }
+  button.answer { color: #fff; background: var(--success-color, #43a047); }
+  button.hangup { color: #fff; background: var(--error-color, #db4437); }
+  button.highlight { color: var(--card-background-color, #fff); background: var(--primary-text-color, #212121); }
+  button.attention { animation: blink 1s infinite; }
+  button.answer.attention { animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(67, 160, 71, 0.25); } }
 `;
 
 const RESULTS = { manque: "manqué", termine: "terminé", annule: "annulé" };
@@ -408,9 +551,14 @@ class TocTocView extends HTMLElement {
     this.windowMode = false;
   }
 
+  get intercomId() {
+    return this._id;
+  }
+
   set intercomId(id) {
     if (id === this._id) return;
     this._id = id;
+    toctoc.schedulePreviews();
     this.render();
   }
 
@@ -422,21 +570,27 @@ class TocTocView extends HTMLElement {
 
   connectedCallback() {
     toctoc.addEventListener("change", this._onChange);
+    toctoc.views.add(this);
+    toctoc.schedulePreviews();
     if (this.windowMode) this._hassTimer = setInterval(() => (this.hass = getHass()), 5000);
     this.render();
   }
 
   disconnectedCallback() {
     toctoc.removeEventListener("change", this._onChange);
+    toctoc.views.delete(this);
+    toctoc.schedulePreviews();
     clearInterval(this._hassTimer);
     this._showVideo(null);
   }
 
+  // Round icon button; the label is the tooltip and the accessible name.
   _button(label, icon, cls, action) {
     const button = document.createElement("button");
     button.className = cls;
-    button.innerHTML = `<ha-icon icon="${icon}"></ha-icon><span></span>`;
-    button.querySelector("span").textContent = label;
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = `<ha-icon icon="${icon}"></ha-icon>`;
     button.addEventListener("click", action);
     this.$.actions.append(button);
   }
@@ -493,7 +647,7 @@ class TocTocView extends HTMLElement {
     $.badge.className = `badge ${info.state}`;
     $.badge.textContent = { idle: "Au repos", ringing: "Sonne", in_call: "En communication" }[info.state];
 
-    const video = session?.video ?? null;
+    const video = session?.video ?? toctoc.previews.get(info.id)?.video ?? null;
     this._showVideo(video);
     this._showCamera(video ? null : info.camera);
     $.camera.hidden = !!video || !info.camera;
@@ -511,20 +665,34 @@ class TocTocView extends HTMLElement {
         $.error.hidden = false;
       } else {
         $.status.textContent = session.micOn ? "En communication, micro ouvert" : "En communication, micro coupé";
-        $.detail.textContent = people;
+        $.detail.textContent = session.audioBlocked
+          ? "Le navigateur a bloqué le son : touchez le haut-parleur pour l'activer."
+          : people;
         if (session.micError) {
           $.error.textContent = session.micError;
           $.error.hidden = false;
         }
       }
-      if (session.audioBlocked) {
-        this._button("Activer le son", "mdi:volume-high", "", () => toctoc.startAudio());
-      }
-      if (session.status === "connecte" && !session.micError) {
+      if (session.status === "connecte") {
+        const speaker = session.speakerOn && !session.audioBlocked;
+        this._button(
+          speaker ? "Couper le son" : "Activer le son",
+          speaker ? "mdi:volume-high" : "mdi:volume-off",
+          speaker ? "" : session.audioBlocked ? "highlight attention" : "highlight",
+          () => toctoc.toggleSpeaker()
+        );
+        if (info.screen) {
+          this._button(
+            session.camOn ? "Masquer ma caméra" : "Montrer ma caméra",
+            session.camOn ? "mdi:video" : "mdi:video-off",
+            session.camOn ? "highlight" : "",
+            () => toctoc.toggleCamera()
+          );
+        }
         this._button(
           session.micOn ? "Couper le micro" : "Ouvrir le micro",
-          session.micOn ? "mdi:microphone-off" : "mdi:microphone",
-          "neutral",
+          session.micOn ? "mdi:microphone" : "mdi:microphone-off",
+          session.micOn ? "" : "highlight",
           () => toctoc.toggleMic()
         );
       }
@@ -537,7 +705,7 @@ class TocTocView extends HTMLElement {
     if (info.state === "ringing") {
       $.status.textContent = "On sonne !";
       $.detail.textContent = `Depuis ${hhmm(info.started)}`;
-      this._button("Répondre", "mdi:phone", "answer", () => toctoc.join(info.id));
+      this._button("Répondre", "mdi:phone", "answer attention", () => toctoc.join(info.id));
     } else if (info.state === "in_call") {
       $.status.textContent = `Appel pris par ${info.answered_by}`;
       $.detail.textContent = people;
@@ -552,11 +720,13 @@ class TocTocView extends HTMLElement {
           }`
         : "";
       if (summary && this.windowMode) {
-        this._button("Fermer", "mdi:close", "neutral", () => toctoc.closeSummary());
+        this._button("Fermer", "mdi:close", "", () => toctoc.closeSummary());
       }
     }
     if (this.windowMode && info.state !== "idle") {
-      this._button("Ignorer", "mdi:bell-off", "neutral", () => toctoc.dismiss(info.id));
+      // Only hides the call on this device; other devices keep ringing.
+      const label = info.state === "ringing" ? "Refuser sur cet appareil" : "Ignorer";
+      this._button(label, "mdi:phone-hangup", "hangup", () => toctoc.dismiss(info.id));
     }
   }
 }
@@ -592,10 +762,8 @@ class TocTocWindow extends HTMLElement {
   render() {
     const id = toctoc.windowIntercom();
     this.hidden = !id;
-    if (id) {
-      this.view.hass = getHass();
-      this.view.intercomId = id;
-    }
+    if (id) this.view.hass = getHass();
+    this.view.intercomId = id;
   }
 }
 
@@ -669,12 +837,15 @@ class TocTocPanel extends HTMLElement {
       <div class="content">
         <div class="box settings">
           <label><input type="checkbox" class="ring"> Fenêtre d'appel et sonnerie sur cet appareil</label>
-          <div class="hint">Réglage propre à ce navigateur. La sonnerie ne joue qu'après un premier clic ou appui sur la page.</div>
+          <label><input type="checkbox" class="speaker"> Son de l'appel activé en décrochant</label>
+          <div class="hint">Réglages propres à ce navigateur. La sonnerie ne joue qu'après un premier clic ou appui sur la page. Le son sort là où le téléphone l'envoie (haut-parleur, casque, Bluetooth) : une page web ne peut pas choisir l'écouteur.</div>
         </div>
       </div>`;
     this.$content = this.shadowRoot.querySelector(".content");
     this.$ring = this.shadowRoot.querySelector(".ring");
     this.$ring.addEventListener("change", () => (toctoc.ringHere = this.$ring.checked));
+    this.$speaker = this.shadowRoot.querySelector(".speaker");
+    this.$speaker.addEventListener("change", () => (toctoc.speakerFirst = this.$speaker.checked));
     this.views = new Map();
     this._onChange = () => this.render();
   }
@@ -708,6 +879,7 @@ class TocTocPanel extends HTMLElement {
 
   render() {
     this.$ring.checked = toctoc.ringHere;
+    this.$speaker.checked = toctoc.speakerFirst;
     const ids = [...toctoc.intercoms.keys()];
     for (const [id, box] of this.views) {
       if (!ids.includes(id)) {

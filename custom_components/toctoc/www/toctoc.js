@@ -8,6 +8,8 @@ const RING_KEY = "toctoc.sonnerie";
 const SPEAKER_KEY = "toctoc.hautparleur";
 const DISMISSED_KEY = "toctoc.ignores";
 const PRESS_GRACE_MS = 1000;
+// Wait for the bridge's video before falling back to the camera entity.
+const BRIDGE_VIDEO_WAIT_MS = 10000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const getHass = () => document.querySelector("home-assistant")?.hass;
@@ -153,6 +155,7 @@ class TocToc extends EventTarget {
 
   async _start() {
     const hass = await waitHass();
+    this.userId = hass.user?.id;
     document.body.append(this.audioBox, this.window);
     window.addEventListener("location-changed", () => this._onLocation());
     window.addEventListener("popstate", () => this._onLocation());
@@ -227,6 +230,9 @@ class TocToc extends EventTarget {
   }
 
   isDismissed(info) {
+    if (info.state === "ringing" && this.userId && (info.declined ?? []).includes(this.userId)) {
+      return true;
+    }
     return !!info.room && this.dismissed.includes(this._dismissKey(info));
   }
 
@@ -243,9 +249,12 @@ class TocToc extends EventTarget {
     if (info?.room) {
       // A press that came just before the click was probably not seen: keep ringing for it.
       const recent = Date.now() - (this.lastPress.get(id) ?? 0) < PRESS_GRACE_MS;
-      const key = this._dismissKey(info, (info.presses ?? 1) - (recent ? 1 : 0));
+      const presses = (info.presses ?? 1) - (recent ? 1 : 0);
+      const key = this._dismissKey(info, presses);
       this.dismissed = [...this.dismissed.filter((k) => k !== key), key].slice(-20);
       sessionStorage.setItem(DISMISSED_KEY, JSON.stringify(this.dismissed));
+      // Refusing a ringing call is for the person: their phones and other windows stop too.
+      if (info.state === "ringing") this._decline(id, presses);
     }
     if (this.summary?.id === id) this.summary = null;
     this.shown.delete(id);
@@ -255,6 +264,19 @@ class TocToc extends EventTarget {
   closeSummary() {
     this.summary = null;
     this._update();
+  }
+
+  async _decline(id, presses) {
+    try {
+      const hass = await waitHass();
+      await hass.connection.sendMessagePromise({
+        type: "toctoc/decline",
+        intercom_id: id,
+        presses,
+      });
+    } catch (err) {
+      console.warn("TocToc : refus non transmis", err);
+    }
   }
 
   async join(id) {
@@ -442,8 +464,14 @@ class TocToc extends EventTarget {
 
   async _openPreview(id) {
     // An entry is kept after a failure, so the preview is not retried in a loop during this call.
-    const preview = { room: this.intercoms.get(id).room, lk: null, video: null };
+    const preview = { room: this.intercoms.get(id).room, lk: null, video: null, failed: false };
     this.previews.set(id, preview);
+    const fail = () => {
+      if (preview.failed || preview.video || this.previews.get(id) !== preview) return;
+      preview.failed = true;
+      this.dispatchEvent(new Event("change"));
+    };
+    preview.timer = setTimeout(fail, BRIDGE_VIDEO_WAIT_MS);
     try {
       const hass = await waitHass();
       const [access, LK] = await Promise.all([
@@ -478,12 +506,14 @@ class TocToc extends EventTarget {
       }
     } catch (err) {
       console.warn("TocToc : aperçu de la sonnette indisponible", err);
+      fail();
     }
   }
 
   _closePreview(id) {
     const preview = this.previews.get(id);
     this.previews.delete(id);
+    clearTimeout(preview?.timer);
     preview?.lk?.disconnect();
     if (preview?.video) this.dispatchEvent(new Event("change"));
   }
@@ -515,6 +545,15 @@ const VIEW_STYLE = `
   button.attention { animation: blink 1s infinite; }
   button.answer.attention { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(67, 160, 71, 0.25); } }
+  /* Phone in landscape: image on the left with the text under it, buttons in a column on the right. */
+  @media (orientation: landscape) and (max-height: 600px) {
+    :host([window]) { display: flex; gap: 16px; height: 100%; }
+    :host([window]) .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    :host([window]) .media { flex: 1; min-height: 0; aspect-ratio: auto; }
+    :host([window]) .main > :not(.media) { order: 1; }
+    :host([window]) .head { margin: 8px 0 0; }
+    :host([window]) .actions { flex-direction: column; flex-wrap: wrap; justify-content: center; align-content: center; margin-top: 0; }
+  }
 `;
 
 const RESULTS = { manque: "manqué", termine: "terminé", annule: "annulé" };
@@ -525,15 +564,17 @@ class TocTocView extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" }).innerHTML = `
       <style>${VIEW_STYLE}</style>
-      <div class="head"><span class="name"></span><span class="badge"></span></div>
-      <div class="media">
-        <video autoplay playsinline muted hidden></video>
-        <div class="camera" hidden></div>
-        <ha-icon class="placeholder" icon="mdi:doorbell-video"></ha-icon>
+      <div class="main">
+        <div class="head"><span class="name"></span><span class="badge"></span></div>
+        <div class="media">
+          <video autoplay playsinline muted hidden></video>
+          <div class="camera" hidden></div>
+          <ha-icon class="placeholder" icon="mdi:doorbell-video"></ha-icon>
+        </div>
+        <div class="status"></div>
+        <div class="detail"></div>
+        <div class="detail error" hidden></div>
       </div>
-      <div class="status"></div>
-      <div class="detail"></div>
-      <div class="detail error" hidden></div>
       <div class="actions"></div>`;
     const $ = (selector) => this.shadowRoot.querySelector(selector);
     this.$ = {
@@ -647,11 +688,18 @@ class TocTocView extends HTMLElement {
     $.badge.className = `badge ${info.state}`;
     $.badge.textContent = { idle: "Au repos", ringing: "Sonne", in_call: "En communication" }[info.state];
 
-    const video = session?.video ?? toctoc.previews.get(info.id)?.video ?? null;
+    const preview = toctoc.previews.get(info.id);
+    const video = session?.video ?? preview?.video ?? null;
+    // At rest the camera only plays on request; a call resets the request.
+    if (info.state !== "idle") this._live = false;
+    // During a call the go2rtc video has priority: the camera only stands in if it does not come.
+    const waiting = info.video && info.state !== "idle" && !preview?.failed;
+    const hidden = video || waiting || (info.state === "idle" && !this._live);
+    const camera = hidden ? null : info.camera;
     this._showVideo(video);
-    this._showCamera(video ? null : info.camera);
-    $.camera.hidden = !!video || !info.camera;
-    $.placeholder.hidden = !!video || !!info.camera;
+    this._showCamera(camera);
+    $.camera.hidden = !camera;
+    $.placeholder.hidden = !!video || !!camera;
 
     const people = info.participants.length ? `Participants : ${info.participants.join(", ")}` : "";
     if (session) {
@@ -719,13 +767,25 @@ class TocTocView extends HTMLElement {
             last.repondu_par ? `répondu par ${last.repondu_par} (${last.duree} s)` : RESULTS[last.resultat] ?? last.resultat
           }`
         : "";
+      if (info.camera) {
+        this._button(
+          this._live ? "Masquer la vidéo" : "Voir la vidéo",
+          this._live ? "mdi:cctv" : "mdi:cctv-off",
+          this._live ? "highlight" : "",
+          () => {
+            this._live = !this._live;
+            this.render();
+          }
+        );
+      }
       if (summary && this.windowMode) {
         this._button("Fermer", "mdi:close", "", () => toctoc.closeSummary());
       }
     }
-    if (this.windowMode && info.state !== "idle") {
+    const alertingHere = toctoc.alerting().some((alert) => alert.id === info.id);
+    if (info.state !== "idle" && (this.windowMode || alertingHere)) {
       // Only hides the call on this device; other devices keep ringing.
-      const label = info.state === "ringing" ? "Refuser sur cet appareil" : "Ignorer";
+      const label = info.state === "ringing" ? "Refuser" : "Ignorer";
       this._button(label, "mdi:phone-hangup", "hangup", () => toctoc.dismiss(info.id));
     }
   }
@@ -737,15 +797,33 @@ class TocTocWindow extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" }).innerHTML = `
       <style>
-        :host { position: fixed; right: 16px; bottom: 16px; z-index: 100; width: min(420px, calc(100vw - 32px));
-          max-height: calc(100vh - 32px); overflow: auto; box-sizing: border-box; padding: 16px; border-radius: 16px;
+        /* The Android app draws under the system bars and reports their size in --safe-area-inset-*. */
+        :host {
+          --top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+          --bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+          --left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+          --right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+          position: fixed; right: calc(16px + var(--right)); bottom: calc(16px + var(--bottom)); z-index: 100;
+          width: min(420px, calc(100vw - 32px - var(--left) - var(--right)));
+          max-height: calc(100vh - 32px - var(--top) - var(--bottom));
+          max-height: calc(100dvh - 32px - var(--top) - var(--bottom));
+          overflow: auto; box-sizing: border-box; padding: 16px; border-radius: 16px;
           background: var(--card-background-color, #fff); color: var(--primary-text-color, #212121);
           box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35); }
         :host([hidden]) { display: none; }
-        @media (max-width: 600px) { :host { right: 8px; left: 8px; bottom: 8px; width: auto; } }
+        @media (max-width: 600px) {
+          :host { left: calc(8px + var(--left)); right: calc(8px + var(--right)); bottom: calc(8px + var(--bottom)); width: auto;
+            max-height: calc(100vh - 16px - var(--top) - var(--bottom));
+            max-height: calc(100dvh - 16px - var(--top) - var(--bottom)); }
+        }
+        @media (orientation: landscape) and (max-height: 600px) {
+          :host { top: calc(8px + var(--top)); bottom: calc(8px + var(--bottom)); left: calc(8px + var(--left));
+            right: calc(8px + var(--right)); width: auto; max-height: none; padding: 12px; }
+        }
       </style>`;
     this.view = document.createElement("toctoc-view");
     this.view.windowMode = true;
+    this.view.setAttribute("window", "");
     this.shadowRoot.append(this.view);
     this._onChange = () => this.render();
   }

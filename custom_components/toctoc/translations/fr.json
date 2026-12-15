@@ -12,8 +12,10 @@
           "bridge_secret": "Secret partagé du pont"
         },
         "data_description": {
-          "livekit_url": "Adresse joignable par les téléphones, par exemple wss://livekit.example.com.",
-          "bridge_url": "Facultatif. Adresse du service qui relie la sonnette à l'appel, par exemple http://192.168.1.10:8790.",
+          "livekit_url": "Adresse du serveur de conférence, joignable par les téléphones, par exemple wss://livekit.example.com.",
+          "api_key": "Identifiant API de LiveKit, utilisé par Home Assistant pour créer les appels.",
+          "api_secret": "Secret associé à la clé API.",
+          "bridge_url": "Facultatif. Adresse du service pont, qui fait entrer la sonnette dans l'appel (vidéo, micro et haut-parleur), par exemple http://192.168.1.10:8790. Sans pont, seuls les téléphones se parlent.",
           "bridge_secret": "Obligatoire si un pont est configuré ; le même secret doit être donné au pont."
         }
       },
@@ -25,6 +27,13 @@
           "api_secret": "Secret API",
           "bridge_url": "URL du service pont",
           "bridge_secret": "Secret partagé du pont"
+        },
+        "data_description": {
+          "livekit_url": "Adresse du serveur de conférence, joignable par les téléphones, par exemple wss://livekit.example.com.",
+          "api_key": "Identifiant API de LiveKit, utilisé par Home Assistant pour créer les appels.",
+          "api_secret": "Secret associé à la clé API.",
+          "bridge_url": "Facultatif. Adresse du service pont, qui fait entrer la sonnette dans l'appel (vidéo, micro et haut-parleur), par exemple http://192.168.1.10:8790. Sans pont, seuls les téléphones se parlent.",
+          "bridge_secret": "Obligatoire si un pont est configuré ; le même secret doit être donné au pont."
         }
       }
     },
@@ -64,15 +73,28 @@
             "notify_devices": "Téléphones",
             "answer_with": "Le bouton Répondre ouvre",
             "ring_when_silent": "Sonner même en mode silencieux",
-            "has_screen": "Écran à la sonnette"
+            "has_screen": "Écran à la sonnette",
+            "quick_action": "Action rapide",
+            "quick_action_name": "Nom du bouton d'action rapide",
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie"
           },
           "data_description": {
-            "go2rtc_url": "Par exemple http://192.168.1.202:5000 pour le go2rtc de Frigate. Laisser vide pour un interphone sans pont.",
+            "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
+            "trigger_entity": "Entité qui fait sonner : visiteur ou bouton de la sonnette, input_button, entité événement… Un appel démarre quand elle passe à « on » ou, pour un bouton ou un événement, à chaque nouvel appui.",
+            "camera_entity": "Facultatif. Caméra Home Assistant de la sonnette. Sert à l'image des notifications (capture au moment de l'appui, image rafraîchie, direct sur iOS) et au bouton « Voir la vidéo » de la fenêtre d'appel au repos. Choisir de préférence la caméra Frigate de la sonnette. Pendant un appel, la vidéo go2rtc / Frigate est prioritaire ; la caméra ne la remplace que si elle n'arrive pas.",
+            "ring_timeout": "Durée de sonnerie sans réponse avant que l'appel soit considéré comme manqué. Un nouvel appui la relance.",
+            "go2rtc_url": "Facultatif. Adresse du go2rtc qui diffuse la sonnette, par exemple http://192.168.1.202:5000 pour celui de Frigate. Le pont y prend la vidéo et le son pour les mettre dans l'appel. Laisser vide pour un interphone sans pont.",
+            "video_stream": "Nom du flux go2rtc dont la vidéo est envoyée dans l'appel (vidéo de la fenêtre d'appel). Obligatoire si l'URL go2rtc est indiquée.",
+            "audio_stream": "Nom du flux go2rtc qui porte le micro de la sonnette : ce que vous entendez du visiteur. Obligatoire si l'URL go2rtc est indiquée.",
+            "talk_stream": "Nom du flux go2rtc qui reçoit votre voix et la joue sur le haut-parleur de la sonnette. Obligatoire si l'URL go2rtc est indiquée.",
             "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
             "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
             "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
             "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
-            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur."
+            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
+            "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
+            "refresh_image": "Android : l'image de la notification est remplacée toutes les 5 s par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone)."
           }
         },
         "reconfigure": {
@@ -90,14 +112,28 @@
             "notify_devices": "Téléphones",
             "answer_with": "Le bouton Répondre ouvre",
             "ring_when_silent": "Sonner même en mode silencieux",
-            "has_screen": "Écran à la sonnette"
+            "has_screen": "Écran à la sonnette",
+            "quick_action": "Action rapide",
+            "quick_action_name": "Nom du bouton d'action rapide",
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie"
           },
           "data_description": {
+            "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
+            "trigger_entity": "Entité qui fait sonner : visiteur ou bouton de la sonnette, input_button, entité événement… Un appel démarre quand elle passe à « on » ou, pour un bouton ou un événement, à chaque nouvel appui.",
+            "camera_entity": "Facultatif. Caméra Home Assistant de la sonnette. Sert à l'image des notifications (capture au moment de l'appui, image rafraîchie, direct sur iOS) et au bouton « Voir la vidéo » de la fenêtre d'appel au repos. Choisir de préférence la caméra Frigate de la sonnette. Pendant un appel, la vidéo go2rtc / Frigate est prioritaire ; la caméra ne la remplace que si elle n'arrive pas.",
+            "ring_timeout": "Durée de sonnerie sans réponse avant que l'appel soit considéré comme manqué. Un nouvel appui la relance.",
+            "go2rtc_url": "Facultatif. Adresse du go2rtc qui diffuse la sonnette, par exemple http://192.168.1.202:5000 pour celui de Frigate. Le pont y prend la vidéo et le son pour les mettre dans l'appel. Laisser vide pour un interphone sans pont.",
+            "video_stream": "Nom du flux go2rtc dont la vidéo est envoyée dans l'appel (vidéo de la fenêtre d'appel). Obligatoire si l'URL go2rtc est indiquée.",
+            "audio_stream": "Nom du flux go2rtc qui porte le micro de la sonnette : ce que vous entendez du visiteur. Obligatoire si l'URL go2rtc est indiquée.",
+            "talk_stream": "Nom du flux go2rtc qui reçoit votre voix et la joue sur le haut-parleur de la sonnette. Obligatoire si l'URL go2rtc est indiquée.",
             "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
             "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
             "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
             "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
-            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur."
+            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
+            "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
+            "refresh_image": "Android : l'image de la notification est remplacée toutes les 5 s par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone)."
           }
         }
       },
@@ -129,7 +165,8 @@
               "appel_demarre": "Appel démarré",
               "appel_repondu": "Appel répondu",
               "appel_termine": "Appel terminé",
-              "appel_manque": "Appel manqué"
+              "appel_manque": "Appel manqué",
+              "appel_refuse": "Appel refusé"
             }
           }
         }

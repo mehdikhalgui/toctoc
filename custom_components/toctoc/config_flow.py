@@ -14,7 +14,7 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -48,6 +48,9 @@ from .const import (
     CONF_LIVEKIT_URL,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
+    CONF_QUICK_ACTION,
+    CONF_QUICK_ACTION_NAME,
+    CONF_REFRESH_IMAGE,
     CONF_RING_TIMEOUT,
     CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
@@ -55,6 +58,7 @@ from .const import (
     CONF_VIDEO_STREAM,
     DEFAULT_RING_TIMEOUT,
     DOMAIN,
+    QUICK_ACTION_SERVICES,
     SUBENTRY_INTERCOM,
 )
 from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError
@@ -187,16 +191,24 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
             key(CONF_RING_WHEN_SILENT, False, False): BooleanSelector(),
             key(CONF_HAS_SCREEN, False, False): BooleanSelector(),
+            key(CONF_QUICK_ACTION): EntitySelector(
+                EntitySelectorConfig(domain=list(QUICK_ACTION_SERVICES))
+            ),
+            key(CONF_QUICK_ACTION_NAME): TextSelector(),
+            key(CONF_REFRESH_IMAGE, False, False): BooleanSelector(),
         }
     )
 
 
-def _validate_intercom(user_input: dict[str, Any]) -> dict[str, str]:
+def _validate_intercom(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
     user_input[CONF_RING_TIMEOUT] = int(user_input[CONF_RING_TIMEOUT])
     if user_input.get(CONF_GO2RTC_URL):
         for stream in (CONF_VIDEO_STREAM, CONF_AUDIO_STREAM, CONF_TALK_STREAM):
             if not user_input.get(stream):
                 return {stream: "stream_required"}
+    if (action := user_input.get(CONF_QUICK_ACTION)) and not user_input.get(CONF_QUICK_ACTION_NAME):
+        state = hass.states.get(action)
+        user_input[CONF_QUICK_ACTION_NAME] = state.name if state else action
     return {}
 
 
@@ -209,7 +221,7 @@ class IntercomSubentryFlow(ConfigSubentryFlow):
         """Describe a new intercom."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = _validate_intercom(user_input)
+            errors = _validate_intercom(self.hass, user_input)
             if not errors:
                 return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
         return self.async_show_form(
@@ -223,7 +235,7 @@ class IntercomSubentryFlow(ConfigSubentryFlow):
         subentry = self._get_reconfigure_subentry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = _validate_intercom(user_input)
+            errors = _validate_intercom(self.hass, user_input)
             if not errors:
                 return self.async_update_and_abort(
                     self._get_entry(),

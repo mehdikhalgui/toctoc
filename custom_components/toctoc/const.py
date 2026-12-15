@@ -25,10 +25,28 @@ ANSWER_HA: Final = "ha"
 ANSWER_MEET: Final = "meet"
 CONF_RING_WHEN_SILENT: Final = "ring_when_silent"
 CONF_HAS_SCREEN: Final = "has_screen"
+CONF_QUICK_ACTION: Final = "quick_action"
+CONF_QUICK_ACTION_NAME: Final = "quick_action_name"
+CONF_REFRESH_IMAGE: Final = "refresh_image"
+
+# Entities a quick action can run, with the action that runs them.
+QUICK_ACTION_SERVICES: Final = {
+    "script": "turn_on",
+    "scene": "turn_on",
+    "button": "press",
+    "input_button": "press",
+    "lock": "unlock",
+    "switch": "turn_on",
+    "cover": "open_cover",
+}
 
 DEFAULT_RING_TIMEOUT: Final = 30
 MAX_CALL_DURATION: Final = 2 * 3600
 POLL_INTERVAL: Final = 2
+REFRESH_INTERVAL: Final = 5
+CAPTURE_WAIT: Final = 1.0
+CAPTURES_KEPT: Final = 20
+CAPTURE_URL: Final = "/api/toctoc/capture"
 
 BRIDGE_IDENTITY: Final = "toctoc-pont"
 BRIDGE_TOKEN_TTL: Final = 3600
@@ -49,8 +67,16 @@ EVENT_STARTED: Final = "appel_demarre"
 EVENT_ANSWERED: Final = "appel_repondu"
 EVENT_ENDED: Final = "appel_termine"
 EVENT_MISSED: Final = "appel_manque"
-EVENT_TYPES: Final = [EVENT_STARTED, EVENT_ANSWERED, EVENT_ENDED, EVENT_MISSED]
+EVENT_DECLINED: Final = "appel_refuse"
+EVENT_TYPES: Final = [EVENT_STARTED, EVENT_ANSWERED, EVENT_ENDED, EVENT_MISSED, EVENT_DECLINED]
 
 RESULT_ENDED: Final = "termine"
 RESULT_MISSED: Final = "manque"
 RESULT_CANCELLED: Final = "annule"
+RESULT_DECLINED: Final = "refuse"
+
+# Notification buttons that act without opening the app: TOCTOC_<kind>_<call key>[_<presses>].
+NOTIFICATION_ACTION_EVENT: Final = "mobile_app_notification_action"
+ACTION_PREFIX: Final = "TOCTOC"
+ACTION_DECLINE: Final = "REFUSER"
+ACTION_QUICK: Final = "ACTION"

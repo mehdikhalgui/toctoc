@@ -12,8 +12,10 @@
           "bridge_secret": "Bridge shared secret"
         },
         "data_description": {
-          "livekit_url": "Address reachable by phones, for example wss://livekit.example.com.",
-          "bridge_url": "Optional. Address of the service connecting the doorbell to calls, for example http://192.168.1.10:8790.",
+          "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "api_key": "LiveKit API key, used by Home Assistant to create calls.",
+          "api_secret": "Secret matching the API key.",
+          "bridge_url": "Optional. Address of the bridge service, which brings the doorbell into calls (video, microphone and speaker), for example http://192.168.1.10:8790. Without a bridge, only phones talk to each other.",
           "bridge_secret": "Required when a bridge is configured; give the same secret to the bridge."
         }
       },
@@ -25,6 +27,13 @@
           "api_secret": "API secret",
           "bridge_url": "Bridge service URL",
           "bridge_secret": "Bridge shared secret"
+        },
+        "data_description": {
+          "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "api_key": "LiveKit API key, used by Home Assistant to create calls.",
+          "api_secret": "Secret matching the API key.",
+          "bridge_url": "Optional. Address of the bridge service, which brings the doorbell into calls (video, microphone and speaker), for example http://192.168.1.10:8790. Without a bridge, only phones talk to each other.",
+          "bridge_secret": "Required when a bridge is configured; give the same secret to the bridge."
         }
       }
     },
@@ -64,15 +73,28 @@
             "notify_devices": "Phones",
             "answer_with": "Answer button opens",
             "ring_when_silent": "Ring even in silent mode",
-            "has_screen": "Screen at the doorbell"
+            "has_screen": "Screen at the doorbell",
+            "quick_action": "Quick action",
+            "quick_action_name": "Quick action button label",
+            "refresh_image": "Refresh the image while ringing"
           },
           "data_description": {
-            "go2rtc_url": "For example http://192.168.1.202:5000 for Frigate's go2rtc. Leave empty for an intercom without bridge.",
+            "name": "Intercom name, used in notifications and entity names.",
+            "trigger_entity": "Entity that rings: doorbell visitor or button, input_button, event entity… A call starts when it turns \"on\" or, for a button or event, on every new press.",
+            "camera_entity": "Optional. Home Assistant camera of the doorbell. Used for the notification image (snapshot on press, refreshed image, live on iOS) and for the \"Show video\" button of the idle call window. Preferably choose the doorbell's Frigate camera. During a call the go2rtc / Frigate video has priority; the camera only stands in if it does not arrive.",
+            "ring_timeout": "How long the call rings unanswered before it is missed. A new press restarts it.",
+            "go2rtc_url": "Optional. Address of the go2rtc serving the doorbell, for example http://192.168.1.202:5000 for Frigate's. The bridge takes video and sound from it into the call. Leave empty for an intercom without bridge.",
+            "video_stream": "Name of the go2rtc stream whose video is sent into the call (video of the call window). Required when a go2rtc URL is set.",
+            "audio_stream": "Name of the go2rtc stream carrying the doorbell microphone: what you hear from the visitor. Required when a go2rtc URL is set.",
+            "talk_stream": "Name of the go2rtc stream that receives your voice and plays it on the doorbell speaker. Required when a go2rtc URL is set.",
             "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
             "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
             "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
-            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor."
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
+            "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
+            "refresh_image": "Android: the notification image is replaced every 5 s with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone)."
           }
         },
         "reconfigure": {
@@ -90,14 +112,28 @@
             "notify_devices": "Phones",
             "answer_with": "Answer button opens",
             "ring_when_silent": "Ring even in silent mode",
-            "has_screen": "Screen at the doorbell"
+            "has_screen": "Screen at the doorbell",
+            "quick_action": "Quick action",
+            "quick_action_name": "Quick action button label",
+            "refresh_image": "Refresh the image while ringing"
           },
           "data_description": {
+            "name": "Intercom name, used in notifications and entity names.",
+            "trigger_entity": "Entity that rings: doorbell visitor or button, input_button, event entity… A call starts when it turns \"on\" or, for a button or event, on every new press.",
+            "camera_entity": "Optional. Home Assistant camera of the doorbell. Used for the notification image (snapshot on press, refreshed image, live on iOS) and for the \"Show video\" button of the idle call window. Preferably choose the doorbell's Frigate camera. During a call the go2rtc / Frigate video has priority; the camera only stands in if it does not arrive.",
+            "ring_timeout": "How long the call rings unanswered before it is missed. A new press restarts it.",
+            "go2rtc_url": "Optional. Address of the go2rtc serving the doorbell, for example http://192.168.1.202:5000 for Frigate's. The bridge takes video and sound from it into the call. Leave empty for an intercom without bridge.",
+            "video_stream": "Name of the go2rtc stream whose video is sent into the call (video of the call window). Required when a go2rtc URL is set.",
+            "audio_stream": "Name of the go2rtc stream carrying the doorbell microphone: what you hear from the visitor. Required when a go2rtc URL is set.",
+            "talk_stream": "Name of the go2rtc stream that receives your voice and plays it on the doorbell speaker. Required when a go2rtc URL is set.",
             "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
             "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
             "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
-            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor."
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
+            "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
+            "refresh_image": "Android: the notification image is replaced every 5 s with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone)."
           }
         }
       },
@@ -129,7 +165,8 @@
               "appel_demarre": "Call started",
               "appel_repondu": "Call answered",
               "appel_termine": "Call ended",
-              "appel_manque": "Call missed"
+              "appel_manque": "Call missed",
+              "appel_refuse": "Call declined"
             }
           }
         }

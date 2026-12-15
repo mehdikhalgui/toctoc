@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import voluptuous as vol
@@ -13,6 +14,7 @@ from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, Platform
 from homeassistant.core import (
+    Event,
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
@@ -26,13 +28,18 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.typing import ConfigType
 
 from .bridge import BridgeClient
+from .capture import async_setup_captures
 from .const import (
+    ACTION_DECLINE,
+    ACTION_PREFIX,
+    ACTION_QUICK,
     CONF_API_KEY,
     CONF_API_SECRET,
     CONF_BRIDGE_SECRET,
     CONF_BRIDGE_URL,
     CONF_LIVEKIT_URL,
     DOMAIN,
+    NOTIFICATION_ACTION_EVENT,
     SIGNAL_UPDATE,
     SUBENTRY_INTERCOM,
 )
@@ -61,6 +68,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     websocket_api.async_register_command(hass, ws_join)
     websocket_api.async_register_command(hass, ws_preview)
     websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_decline)
+    async_setup_captures(hass)
+    hass.bus.async_listen(NOTIFICATION_ACTION_EVENT, partial(_on_notification_action, hass))
     if "frontend" in hass.config.components:
         await async_register_frontend(hass)
 
@@ -93,6 +103,52 @@ def find_intercom(hass: HomeAssistant, intercom_id: str | None) -> Intercom | No
         if intercom_id in entry.runtime_data.intercoms:
             return entry.runtime_data.intercoms[intercom_id]
     return None
+
+
+@callback
+def _on_notification_action(hass: HomeAssistant, event: Event) -> None:
+    """Refuser and quick action buttons of the ring notifications: TOCTOC_<kind>_<call key>[_<presses>]."""
+    parts = str(event.data.get("action", "")).split("_")
+    user_id = event.context.user_id
+    if len(parts) < 3 or parts[0] != ACTION_PREFIX or user_id is None:
+        return
+    kind, key = parts[1], parts[2]
+    intercom = next(
+        (
+            intercom
+            for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+            for intercom in entry.runtime_data.intercoms.values()
+            if intercom.call and intercom.call.key == key
+        ),
+        None,
+    )
+    if intercom is None:
+        return
+    if kind == ACTION_DECLINE:
+        presses = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
+        hass.async_create_task(intercom.async_decline(user_id, presses), eager_start=True)
+    elif kind == ACTION_QUICK:
+        hass.async_create_task(intercom.async_quick_action(user_id), eager_start=True)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "toctoc/decline",
+        vol.Required("intercom_id"): str,
+        vol.Optional("presses"): vol.All(int, vol.Range(min=0)),
+    }
+)
+@websocket_api.async_response
+async def ws_decline(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The connected user refuses the call, for the presses they have seen."""
+    intercom = find_intercom(hass, msg["intercom_id"])
+    if intercom is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Interphone inconnu")
+        return
+    await intercom.async_decline(connection.user.id, msg.get("presses"))
+    connection.send_result(msg["id"])
 
 
 @websocket_api.websocket_command(

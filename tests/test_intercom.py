@@ -223,6 +223,7 @@ async def test_subscribe_follows_calls_for_non_admin(
     assert porte["name"] == "Porte"
     assert porte["state"] == "idle"
     assert porte["room"] is None
+    assert porte["video"] is True
 
     await ring(hass)
     [porte] = await intercoms()

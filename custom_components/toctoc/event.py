@@ -24,7 +24,7 @@ async def async_setup_entry(
 
 
 class CallEvent(IntercomEntity, EventEntity):
-    """Fires appel_demarre, appel_repondu, appel_termine and appel_manque."""
+    """Fires appel_demarre, appel_repondu, appel_termine, appel_manque and appel_refuse."""
 
     _attr_event_types = EVENT_TYPES
 

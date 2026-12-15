@@ -13,6 +13,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.toctoc.const import (
     CONF_GO2RTC_URL,
     CONF_LIVEKIT_URL,
+    CONF_QUICK_ACTION,
+    CONF_QUICK_ACTION_NAME,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
     DOMAIN,
@@ -70,13 +72,17 @@ async def test_intercom_added_as_subentry_and_set_up(
     assert result["errors"] == {CONF_TALK_STREAM: "stream_required"}
 
     no_bridge = {k: v for k, v in incomplete.items() if k != CONF_GO2RTC_URL}
-    result = await hass.config_entries.subentries.async_configure(result["flow_id"], no_bridge)
+    hass.states.async_set("lock.portail", "locked", {"friendly_name": "Serrure portail"})
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**no_bridge, CONF_QUICK_ACTION: "lock.portail"}
+    )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
 
     subentry_id = next(
         sid for sid, sub in entry.subentries.items() if sub.title == "Portail"
     )
+    assert entry.subentries[subentry_id].data[CONF_QUICK_ACTION_NAME] == "Serrure portail"
     entities = [
         e
         for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)

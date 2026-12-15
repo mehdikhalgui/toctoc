@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -12,14 +12,17 @@ from typing import Any
 from urllib.parse import urlencode
 
 from homeassistant.auth.models import User
+from homeassistant.components.camera import async_get_image
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import (
     CALLBACK_TYPE,
+    Context,
     Event,
     EventStateChangedData,
     HomeAssistant,
     callback,
+    split_entity_id,
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -31,11 +34,13 @@ from homeassistant.helpers.event import (
 from homeassistant.util import dt as dt_util, slugify
 
 from .bridge import BridgeClient, BridgeError
+from .capture import DATA_CAPTURES
 from .const import (
     ANSWER_MEET,
     ANSWER_QUERY,
     BRIDGE_IDENTITY,
     BRIDGE_TOKEN_TTL,
+    CAPTURE_WAIT,
     CONF_ANSWER_WITH,
     CONF_AUDIO_STREAM,
     CONF_CAMERA_ENTITY,
@@ -43,6 +48,9 @@ from .const import (
     CONF_HAS_SCREEN,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
+    CONF_QUICK_ACTION,
+    CONF_QUICK_ACTION_NAME,
+    CONF_REFRESH_IMAGE,
     CONF_RING_TIMEOUT,
     CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
@@ -51,6 +59,7 @@ from .const import (
     DEFAULT_RING_TIMEOUT,
     DOMAIN,
     EVENT_ANSWERED,
+    EVENT_DECLINED,
     EVENT_ENDED,
     EVENT_MISSED,
     EVENT_STARTED,
@@ -59,7 +68,10 @@ from .const import (
     PANEL_URL_PATH,
     PARTICIPANT_TOKEN_TTL,
     POLL_INTERVAL,
+    QUICK_ACTION_SERVICES,
+    REFRESH_INTERVAL,
     RESULT_CANCELLED,
+    RESULT_DECLINED,
     RESULT_ENDED,
     RESULT_MISSED,
     SIGNAL_UPDATE,
@@ -68,7 +80,7 @@ from .const import (
     STATE_RINGING,
 )
 from .livekit import LiveKitClient, LiveKitError
-from .phones import Phone, Phones
+from .phones import Phone, Phones, Ring
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -84,20 +96,36 @@ def user_id_of(identity: str) -> str:
     return identity.removeprefix(USER_IDENTITY_PREFIX).split("-")[0]
 
 
+def quick_action_name(config: Mapping[str, Any]) -> str:
+    """Title of the quick action button."""
+    return config.get(CONF_QUICK_ACTION_NAME) or config[CONF_QUICK_ACTION]
+
+
 @dataclass
 class Call:
     """A call created by one trigger."""
 
     room: str
     started: datetime
+    # Random part of the notification button identifiers of this call.
+    key: str = field(default_factory=lambda: secrets.token_hex(4).upper())
+    deadline: datetime | None = None
     answered: datetime | None = None
     answered_by: str | None = None
     participants: list[str] = field(default_factory=list)
     unsubs: list[CALLBACK_TYPE] = field(default_factory=list)
     ring_timer: CALLBACK_TYPE | None = None
     presses: int = 1
+    # User id -> number of presses covered by their refusal.
+    declined: dict[str, int] = field(default_factory=dict)
+    capture: str | None = None
+    capture_task: asyncio.Task[None] | None = None
     phones: list[Phone] = field(default_factory=list)
     phones_task: asyncio.Task[None] | None = None
+
+    def is_declined(self, user_id: str) -> bool:
+        """Whether this user refused every press so far."""
+        return self.declined.get(user_id, 0) >= self.presses
 
 
 def is_press(event: Event[EventStateChangedData]) -> bool:
@@ -135,6 +163,7 @@ class Intercom:
                 self.config.get(CONF_NOTIFY_DEVICES, []),
                 self.config.get(CONF_CAMERA_ENTITY),
                 self.config.get(CONF_RING_WHEN_SILENT, False),
+                self.config.get(CONF_QUICK_ACTION) and quick_action_name(self.config),
             )
             if self.config.get(CONF_NOTIFY_PERSONS)
             else None
@@ -185,12 +214,18 @@ class Intercom:
             "name": self.name,
             "state": self.state,
             "camera": self.config.get(CONF_CAMERA_ENTITY),
+            # The bridge sends the go2rtc video during calls; it has priority over the camera.
+            "video": bool(
+                self.bridge and self.config.get(CONF_GO2RTC_URL) and self.config.get(CONF_VIDEO_STREAM)
+            ),
             "screen": self.config.get(CONF_HAS_SCREEN, False),
             "room": call.room if call else None,
             "started": call.started.isoformat() if call else None,
             "answered_by": call.answered_by if call else None,
             "presses": call.presses if call else 0,
             "participants": list(call.participants) if call else [],
+            # Users who refused every press so far: their windows stay closed.
+            "declined": [u for u in call.declined if call.is_declined(u)] if call else [],
             "last_call": self.last_call,
         }
 
@@ -223,6 +258,7 @@ class Intercom:
             call.presses += 1
             _LOGGER.info("%s : nouvel appui, l'appel sonne à nouveau", self.name)
             self._start_ring_timer(call)
+            self._start_capture(call)
             self._notify()
             self._ring_phones(call)
             return False
@@ -230,12 +266,19 @@ class Intercom:
         call = Call(room=f"{DOMAIN}-{slugify(self.name)}-{now:%Y%m%d%H%M%S}", started=now)
         self.call = call
         self._start_ring_timer(call)
+        self._start_capture(call)
         call.unsubs += [
             async_call_later(self.hass, MAX_CALL_DURATION, self._on_max_duration),
             async_track_time_interval(
                 self.hass, self._async_poll, timedelta(seconds=POLL_INTERVAL)
             ),
         ]
+        if self.phones and self.config.get(CONF_REFRESH_IMAGE) and self.config.get(CONF_CAMERA_ENTITY):
+            call.unsubs.append(
+                async_track_time_interval(
+                    self.hass, self._on_refresh, timedelta(seconds=REFRESH_INTERVAL)
+                )
+            )
         _LOGGER.info("%s : appel démarré dans la salle %s", self.name, call.room)
         self._notify(EVENT_STARTED, {"salle": call.room})
         self._ring_phones(call)
@@ -249,7 +292,38 @@ class Intercom:
         if call.ring_timer:
             call.ring_timer()
         timeout = self.config.get(CONF_RING_TIMEOUT, DEFAULT_RING_TIMEOUT)
+        call.deadline = dt_util.utcnow() + timedelta(seconds=timeout)
         call.ring_timer = async_call_later(self.hass, timeout, self._on_ring_timeout)
+
+    @callback
+    def _start_capture(self, call: Call) -> None:
+        """Keep an image of the visitor for every notification of this press."""
+        camera = self.config.get(CONF_CAMERA_ENTITY)
+        if not camera or not self.phones or DATA_CAPTURES not in self.hass.data:
+            return
+        captures = self.hass.data[DATA_CAPTURES]
+        call.capture = None
+
+        async def capture() -> None:
+            try:
+                image = await async_get_image(self.hass, camera)
+            except HomeAssistantError as err:
+                _LOGGER.warning("%s : capture de %s impossible : %s", self.name, camera, err)
+                return
+            call.capture = captures.add(image.content_type, image.content)
+
+        call.capture_task = self.hass.async_create_task(capture(), eager_start=True)
+
+    @callback
+    def _ring(self, call: Call) -> Ring:
+        """What the notifications show for the current state of the call."""
+        return Ring(
+            key=call.key,
+            presses=call.presses,
+            started=call.started,
+            deadline=call.deadline or call.started,
+            image=call.capture,
+        )
 
     @callback
     def _ring_phones(self, call: Call) -> None:
@@ -258,9 +332,29 @@ class Intercom:
         phones = self.phones
 
         async def ring_phones() -> None:
-            call.phones = await phones.ring(lambda user: self._answer_url(call, user))
+            # The capture is worth a short wait; past it the phone fetches the camera itself.
+            if call.capture_task and not call.capture_task.done():
+                await asyncio.wait([call.capture_task], timeout=CAPTURE_WAIT)
+            call.phones = await phones.ring(
+                self._ring(call), lambda user: self._answer_url(call, user)
+            )
 
         self._update_phones(call, ring_phones)
+
+    @callback
+    def _on_refresh(self, _now: datetime) -> None:
+        """Send a newer camera image to the phones still ringing (Android)."""
+        call, phones = self.call, self.phones
+        if call is None or call.answered or phones is None:
+            return
+
+        async def refresh() -> None:
+            if self.call is not call or call.answered:
+                return
+            ringing = [p for p in call.phones if not call.is_declined(p.user_id)]
+            await phones.update(ringing, self._ring(call), live=True)
+
+        self._update_phones(call, refresh)
 
     @callback
     def _update_phones(self, call: Call, step: Callable[[], Awaitable[None]]) -> None:
@@ -337,7 +431,13 @@ class Intercom:
                 identity = others[0].get("identity", "")
                 user_id = user_id_of(identity)
                 self._update_phones(
-                    call, lambda: phones.answered(call.phones, user_id, by)
+                    call,
+                    lambda: phones.answered(
+                        [p for p in call.phones if not call.is_declined(p.user_id)],
+                        user_id,
+                        self._ring(call),
+                        by,
+                    ),
                 )
         elif not names and call.answered:
             await self.async_end(RESULT_ENDED)
@@ -365,14 +465,19 @@ class Intercom:
             "duree": round((ended - call.answered).total_seconds()) if call.answered else 0,
         }
         _LOGGER.info("%s : appel %s (%s)", self.name, call.room, result)
-        self._notify(
-            EVENT_MISSED if result == RESULT_MISSED else EVENT_ENDED,
-            {"salle": call.room, **self.last_call},
-        )
-        if self.phones and result in (RESULT_MISSED, RESULT_CANCELLED):
+        event = {RESULT_MISSED: EVENT_MISSED, RESULT_DECLINED: EVENT_DECLINED}.get(result, EVENT_ENDED)
+        self._notify(event, {"salle": call.room, **self.last_call})
+        if self.phones:
             phones = self.phones
             if result == RESULT_MISSED:
-                self._update_phones(call, lambda: phones.missed(call.phones, call.started))
+                # Those who refused already know: no missed call for them.
+                self._update_phones(
+                    call,
+                    lambda: phones.missed(
+                        [p for p in call.phones if not call.is_declined(p.user_id)],
+                        self._ring(call),
+                    ),
+                )
             else:
                 self._update_phones(call, lambda: phones.clear(call.phones))
         if self.bridge:
@@ -384,6 +489,69 @@ class Intercom:
             await self.livekit.delete_room(call.room)
         except LiveKitError as err:
             _LOGGER.warning("%s : fermeture de la salle impossible : %s", self.name, err)
+
+    async def async_decline(self, user_id: str, presses: int | None = None) -> None:
+        """A user refuses the call for the presses they have seen (all of them by default).
+
+        Their notifications and windows close; if every person notified refused a call
+        nobody answered, it ends.
+        """
+        call = self.call
+        if call is None:
+            return
+        covered = call.presses if presses is None else max(0, min(presses, call.presses))
+        if covered <= call.declined.get(user_id, 0):
+            return
+        call.declined[user_id] = covered
+        if not call.is_declined(user_id):
+            # Refused an earlier press: the newer one still rings for them.
+            return
+        _LOGGER.info("%s : appel refusé par l'utilisateur %s", self.name, user_id)
+        recipients = {p.user_id for p in call.phones}
+        if not call.answered and recipients and all(call.is_declined(u) for u in recipients):
+            await self.async_end(RESULT_DECLINED)
+            return
+        mine = [p for p in call.phones if p.user_id == user_id]
+        if self.phones and mine:
+            phones = self.phones
+            self._update_phones(call, lambda: phones.clear(mine))
+        self._notify()
+
+    async def async_quick_action(self, user_id: str) -> None:
+        """Run the intercom's quick action for a person notified of the active call."""
+        call = self.call
+        entity_id = self.config.get(CONF_QUICK_ACTION)
+        if call is None or not entity_id:
+            return
+        if user_id not in {p.user_id for p in call.phones}:
+            _LOGGER.warning("%s : action rapide refusée à l'utilisateur %s", self.name, user_id)
+            return
+        domain = split_entity_id(entity_id)[0]
+        service = QUICK_ACTION_SERVICES.get(domain)
+        if service is None:
+            _LOGGER.error("%s : %s ne peut pas servir d'action rapide", self.name, entity_id)
+            return
+        _LOGGER.info("%s : action rapide %s.%s sur %s", self.name, domain, service, entity_id)
+        try:
+            await self.hass.services.async_call(
+                domain,
+                service,
+                {"entity_id": entity_id},
+                blocking=True,
+                context=Context(user_id=user_id),
+            )
+        except HomeAssistantError as err:
+            _LOGGER.error("%s : action rapide impossible : %s", self.name, err)
+        # Android removes a notification when one of its buttons is used: show it again, silently.
+        if self.call is not call or self.phones is None or call.is_declined(user_id):
+            return
+        phones = self.phones
+        mine = [p for p in call.phones if p.user_id == user_id and not p.ios]
+        if call.answered:
+            by = call.answered_by or ""
+            self._update_phones(call, lambda: phones.taken(mine, self._ring(call), by))
+        else:
+            self._update_phones(call, lambda: phones.update(mine, self._ring(call)))
 
     def _check_user(self, user: User) -> Call:
         if user.system_generated or not user.is_active:

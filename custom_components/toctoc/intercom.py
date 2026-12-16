@@ -58,6 +58,7 @@ from .const import (
     CONF_QUICK_ACTION,
     CONF_QUICK_ACTION_NAME,
     CONF_REFRESH_IMAGE,
+    CONF_REFRESH_IMAGE_INTERVAL,
     CONF_RING_TIMEOUT,
     CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
@@ -77,7 +78,7 @@ from .const import (
     PANEL_URL_PATH,
     POLL_INTERVAL,
     QUICK_ACTION_SERVICES,
-    REFRESH_INTERVAL,
+    DEFAULT_REFRESH_IMAGE_INTERVAL,
     RESULT_CANCELLED,
     RESULT_DECLINED,
     RESULT_ENDED,
@@ -96,7 +97,6 @@ _LOGGER = logging.getLogger(__name__)
 # Entities whose state is the timestamp of the last press: any new value is a press.
 TIMESTAMP_DOMAINS = {"event", "button", "input_button"}
 USER_IDENTITY_PREFIX = "ha-"
-# Pages showing the image while it rings: they do not answer the call.
 VIEWER_IDENTITY_PREFIX = "apercu-"
 
 
@@ -296,9 +296,10 @@ class Intercom:
             ),
         ]
         if self.phones and self.config.get(CONF_REFRESH_IMAGE) and self.config.get(CONF_CAMERA_ENTITY):
+            interval = self.config.get(CONF_REFRESH_IMAGE_INTERVAL, DEFAULT_REFRESH_IMAGE_INTERVAL)
             call.unsubs.append(
                 async_track_time_interval(
-                    self.hass, self._on_refresh, timedelta(seconds=REFRESH_INTERVAL)
+                    self.hass, self._on_refresh, timedelta(seconds=interval)
                 )
             )
         _LOGGER.info("%s : appel %s démarré dans la salle %s", self.name, call.key, self.room)
@@ -705,15 +706,20 @@ class Intercom:
         }
 
     def preview_info(self, user: User) -> dict[str, str]:
-        """Give an authenticated HA user a token to watch the doorbell video, at rest too.
+        """Give an authenticated HA user a token to watch, and speak to, the doorbell at rest.
 
-        The viewer is hidden and cannot publish anything.
+        The participant stays hidden even once talking: this is not a call, so it is never
+        shown to the person outside, does not ring anyone and is not logged in the history.
+        It may publish a microphone, and a camera too if the intercom has a screen.
         """
         _check_person(user)
         identity = f"{VIEWER_IDENTITY_PREFIX}{user.id}-{secrets.token_hex(3)}"
+        sources = ["microphone", "camera"] if self.config.get(CONF_HAS_SCREEN, False) else ["microphone"]
         return {
             "url": self.livekit.url,
-            "token": self.livekit.token(identity, self.room, VIEWER_TOKEN_TTL, user.name, viewer=True),
+            "token": self.livekit.token(
+                identity, self.room, VIEWER_TOKEN_TTL, user.name, hidden=True, sources=sources
+            ),
             "room": self.room,
             "bridge": BRIDGE_IDENTITY,
         }

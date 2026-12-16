@@ -70,13 +70,15 @@ class LiveKitClient:
         name: str | None = None,
         *,
         viewer: bool = False,
+        hidden: bool | None = None,
         sources: list[str] | None = None,
     ) -> str:
         """Create a token allowing a participant to join one room.
 
-        A viewer only receives media, and is hidden from the other participants.
+        A viewer only receives media, and is hidden from the other participants by default.
         With sources, the participant may only publish those (camera, microphone...)
-        and sends no data messages.
+        and sends no data messages. `hidden` overrides the default hidden state on its own,
+        so a participant can publish (e.g. a microphone) while staying hidden from the others.
         """
         grants: dict[str, Any] = {
             "roomJoin": True,
@@ -85,7 +87,7 @@ class LiveKitClient:
             "canSubscribe": True,
             "canPublishData": not viewer and sources is None,
         }
-        if viewer:
+        if hidden if hidden is not None else viewer:
             grants["hidden"] = True
         if sources is not None:
             grants["canPublishSources"] = sources

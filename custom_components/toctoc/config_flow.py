@@ -51,11 +51,13 @@ from .const import (
     CONF_QUICK_ACTION,
     CONF_QUICK_ACTION_NAME,
     CONF_REFRESH_IMAGE,
+    CONF_REFRESH_IMAGE_INTERVAL,
     CONF_RING_TIMEOUT,
     CONF_RING_WHEN_SILENT,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
     CONF_VIDEO_STREAM,
+    DEFAULT_REFRESH_IMAGE_INTERVAL,
     DEFAULT_RING_TIMEOUT,
     DOMAIN,
     QUICK_ACTION_SERVICES,
@@ -196,6 +198,11 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
             key(CONF_QUICK_ACTION_NAME): TextSelector(),
             key(CONF_REFRESH_IMAGE, False, False): BooleanSelector(),
+            key(CONF_REFRESH_IMAGE_INTERVAL, False, DEFAULT_REFRESH_IMAGE_INTERVAL): NumberSelector(
+                NumberSelectorConfig(
+                    min=2, max=30, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="s"
+                )
+            ),
         }
     )
 

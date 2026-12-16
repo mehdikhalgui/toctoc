@@ -76,7 +76,8 @@
             "has_screen": "Screen at the doorbell",
             "quick_action": "Quick action",
             "quick_action_name": "Quick action button label",
-            "refresh_image": "Refresh the image while ringing"
+            "refresh_image": "Refresh the image while ringing",
+            "refresh_image_interval": "Refresh interval"
           },
           "data_description": {
             "name": "Intercom name, used in notifications and entity names.",
@@ -94,7 +95,8 @@
             "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
             "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
             "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
-            "refresh_image": "Android: the notification image is replaced every 5 s with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone)."
+            "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
+            "refresh_image_interval": "Delay between two refreshes, in seconds (5 by default). Only used if \"Refresh the image while ringing\" is enabled; lowering it sends more notifications."
           }
         },
         "reconfigure": {
@@ -115,7 +117,8 @@
             "has_screen": "Screen at the doorbell",
             "quick_action": "Quick action",
             "quick_action_name": "Quick action button label",
-            "refresh_image": "Refresh the image while ringing"
+            "refresh_image": "Refresh the image while ringing",
+            "refresh_image_interval": "Refresh interval"
           },
           "data_description": {
             "name": "Intercom name, used in notifications and entity names.",
@@ -133,7 +136,8 @@
             "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
             "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
             "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
-            "refresh_image": "Android: the notification image is replaced every 5 s with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone)."
+            "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
+            "refresh_image_interval": "Delay between two refreshes, in seconds (5 by default). Only used if \"Refresh the image while ringing\" is enabled; lowering it sends more notifications."
           }
         }
       },

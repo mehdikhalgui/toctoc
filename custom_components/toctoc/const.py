@@ -28,6 +28,7 @@ CONF_HAS_SCREEN: Final = "has_screen"
 CONF_QUICK_ACTION: Final = "quick_action"
 CONF_QUICK_ACTION_NAME: Final = "quick_action_name"
 CONF_REFRESH_IMAGE: Final = "refresh_image"
+CONF_REFRESH_IMAGE_INTERVAL: Final = "refresh_image_interval"
 
 # Entities a quick action can run, with the action that runs them.
 QUICK_ACTION_SERVICES: Final = {
@@ -43,7 +44,7 @@ QUICK_ACTION_SERVICES: Final = {
 DEFAULT_RING_TIMEOUT: Final = 30
 MAX_CALL_DURATION: Final = 2 * 3600
 POLL_INTERVAL: Final = 2
-REFRESH_INTERVAL: Final = 5
+DEFAULT_REFRESH_IMAGE_INTERVAL: Final = 5
 CAPTURE_WAIT: Final = 1.0
 CAPTURES_KEPT: Final = 20
 CAPTURE_URL: Final = "/api/toctoc/capture"

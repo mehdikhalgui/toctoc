@@ -76,7 +76,8 @@
             "has_screen": "Écran à la sonnette",
             "quick_action": "Action rapide",
             "quick_action_name": "Nom du bouton d'action rapide",
-            "refresh_image": "Rafraîchir l'image pendant la sonnerie"
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie",
+            "refresh_image_interval": "Intervalle de rafraîchissement"
           },
           "data_description": {
             "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
@@ -94,7 +95,8 @@
             "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
             "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
             "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
-            "refresh_image": "Android : l'image de la notification est remplacée toutes les 5 s par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone)."
+            "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
+            "refresh_image_interval": "Délai entre deux rafraîchissements, en secondes (5 par défaut). Pris en compte seulement si « Rafraîchir l'image pendant la sonnerie » est activé ; le réduire augmente le nombre de notifications envoyées."
           }
         },
         "reconfigure": {
@@ -115,7 +117,8 @@
             "has_screen": "Écran à la sonnette",
             "quick_action": "Action rapide",
             "quick_action_name": "Nom du bouton d'action rapide",
-            "refresh_image": "Rafraîchir l'image pendant la sonnerie"
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie",
+            "refresh_image_interval": "Intervalle de rafraîchissement"
           },
           "data_description": {
             "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
@@ -133,7 +136,8 @@
             "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
             "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
             "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
-            "refresh_image": "Android : l'image de la notification est remplacée toutes les 5 s par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone)."
+            "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
+            "refresh_image_interval": "Délai entre deux rafraîchissements, en secondes (5 par défaut). Pris en compte seulement si « Rafraîchir l'image pendant la sonnerie » est activé ; le réduire augmente le nombre de notifications envoyées."
           }
         }
       },

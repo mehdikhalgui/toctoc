@@ -9,7 +9,7 @@ const SPEAKER_KEY = "toctoc.hautparleur";
 const DISMISSED_KEY = "toctoc.ignores";
 const PRESS_GRACE_MS = 1000;
 // Wait for the bridge's video before falling back to the camera entity.
-const BRIDGE_VIDEO_WAIT_MS = 10000;
+const BRIDGE_VIDEO_WAIT_MS = 5000;
 // The doorbell rooms stay joined while the page is visible, and a little after it is hidden.
 const HIDDEN_CLOSE_MS = 30000;
 const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
@@ -327,7 +327,13 @@ class TocToc extends EventTarget {
         loadLiveKit(),
       ]);
       if (this.session !== session) return;
-      const room = new LK.Room({ adaptiveStream: true, dynacast: true });
+      const room = new LK.Room({
+        adaptiveStream: true,
+        dynacast: true,
+        // Really stop (and release) the mic device on mute instead of just
+        // disabling the track, so the OS "microphone in use" indicator clears.
+        publishDefaults: { stopMicTrackOnMute: true },
+      });
       session.lk = room;
       room
         .on(LK.RoomEvent.TrackSubscribed, (track) => {
@@ -400,14 +406,18 @@ class TocToc extends EventTarget {
   async toggleMic() {
     const session = this.session;
     if (!session?.lk) return;
-    try {
-      await session.lk.localParticipant.setMicrophoneEnabled(!session.micOn);
-      session.micOn = !session.micOn;
-      session.micError = null;
-    } catch (err) {
-      session.micError = "Micro refusé ou indisponible : vous écoutez sans parler.";
-    }
+    // Optimistic: flips right away so the button feels responsive, then rolls back on failure.
+    const wanted = !session.micOn;
+    session.micOn = wanted;
+    session.micError = null;
     this._update();
+    try {
+      await session.lk.localParticipant.setMicrophoneEnabled(wanted);
+    } catch (err) {
+      session.micOn = !wanted;
+      session.micError = "Micro refusé ou indisponible : vous écoutez sans parler.";
+      this._update();
+    }
   }
 
   // Sound of the call on this device. A browser that blocked autoplay is unlocked by this click.
@@ -426,16 +436,20 @@ class TocToc extends EventTarget {
   }
 
   // Shows this device's camera to the visitor, for a doorbell with a screen.
+  // Optimistic: flips right away so the button feels responsive, then rolls back on failure.
   async toggleCamera() {
     const session = this.session;
     if (!session?.lk) return;
-    try {
-      await session.lk.localParticipant.setCameraEnabled(!session.camOn);
-      session.camOn = !session.camOn;
-    } catch (err) {
-      session.micError = "Caméra refusée ou indisponible.";
-    }
+    const wanted = !session.camOn;
+    session.camOn = wanted;
     this._update();
+    try {
+      await session.lk.localParticipant.setCameraEnabled(wanted);
+    } catch (err) {
+      session.camOn = !wanted;
+      session.micError = "Caméra refusée ou indisponible.";
+      this._update();
+    }
   }
 
   // What the floating window shows: the joined call, a ringing intercom or a summary.
@@ -497,6 +511,15 @@ class TocToc extends EventTarget {
       lk: null,
       bridge: null,
       video: null,
+      // The dashboard's talk buttons: the sound of the doorbell follows `wanted` like the video,
+      // the microphone and the camera (if the intercom has a screen) are started on request.
+      // This participant stays hidden even while talking: it is a preview, not a call.
+      audioEls: new Set(),
+      speakerOn: true,
+      audioBlocked: false,
+      micOn: false,
+      micError: null,
+      camOn: false,
       wanted: false,
       failed: false,
       timer: null,
@@ -515,7 +538,12 @@ class TocToc extends EventTarget {
         loadLiveKit(),
       ]);
       if (this.previews.get(id) !== preview) return;
-      const room = new LK.Room({ adaptiveStream: true });
+      const room = new LK.Room({
+        adaptiveStream: true,
+        // Really stop (and release) the mic device on mute instead of just
+        // disabling the track, so the OS "microphone in use" indicator clears.
+        publishDefaults: { stopMicTrackOnMute: true },
+      });
       preview.lk = room;
       preview.bridge = access.bridge;
       room
@@ -523,13 +551,29 @@ class TocToc extends EventTarget {
           this._subscribeBridge(preview, publication, participant)
         )
         .on(LK.RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind !== "video") return;
-          preview.video = track;
+          if (track.kind === "video") {
+            preview.video = track;
+          } else if (track.kind === "audio") {
+            const element = track.attach();
+            element.muted = !preview.speakerOn;
+            preview.audioEls.add(element);
+            this.audioBox.append(element);
+          }
           this.dispatchEvent(new Event("change"));
         })
         .on(LK.RoomEvent.TrackUnsubscribed, (track) => {
+          if (track.kind === "audio") {
+            for (const element of track.detach()) {
+              preview.audioEls.delete(element);
+              element.remove();
+            }
+          }
           if (preview.video !== track) return;
           preview.video = null;
+          this.dispatchEvent(new Event("change"));
+        })
+        .on(LK.RoomEvent.AudioPlaybackStatusChanged, () => {
+          preview.audioBlocked = !room.canPlaybackAudio;
           this.dispatchEvent(new Event("change"));
         })
         .on(LK.RoomEvent.Disconnected, () => {
@@ -543,6 +587,7 @@ class TocToc extends EventTarget {
         return;
       }
       preview.retry = 0;
+      preview.audioBlocked = !room.canPlaybackAudio;
       this._subscribeAll(preview);
     } catch (err) {
       console.warn("TocToc : salle de la sonnette injoignable", err);
@@ -555,6 +600,12 @@ class TocToc extends EventTarget {
     const room = preview.lk;
     preview.lk = null;
     room?.disconnect();
+    preview.audioEls.clear();
+    // A new room starts without the microphone or camera, even if they were on before.
+    preview.micOn = false;
+    preview.micError = null;
+    preview.camOn = false;
+    preview.audioBlocked = false;
     if (preview.video) {
       preview.video = null;
       this.dispatchEvent(new Event("change"));
@@ -566,8 +617,10 @@ class TocToc extends EventTarget {
     }, delay);
   }
 
+  // The bridge's video follows the view that wants it; its audio comes along for free once
+  // subscribed, so the dashboard's talk buttons hear it as soon as the video is requested.
   _subscribeBridge(preview, publication, participant) {
-    if (participant.identity === preview.bridge && publication.kind === "video") {
+    if (participant.identity === preview.bridge && (publication.kind === "video" || publication.kind === "audio")) {
       publication.setSubscribed(preview.wanted);
     }
   }
@@ -608,7 +661,57 @@ class TocToc extends EventTarget {
     const room = preview.lk;
     preview.lk = null;
     room?.disconnect();
+    for (const element of preview.audioEls) element.remove();
+    preview.audioEls.clear();
     if (preview.video || preview.failed) this.dispatchEvent(new Event("change"));
+  }
+
+  // Talk buttons of the dashboard's "voir la vidéo" preview: speaker, microphone and, for an
+  // intercom with a screen, camera. The participant stays hidden, so this never shows outside.
+  async togglePreviewSpeaker(id) {
+    const preview = this.previews.get(id);
+    if (!preview?.lk) return;
+    if (preview.audioBlocked) {
+      preview.speakerOn = true;
+      await preview.lk.startAudio();
+      preview.audioBlocked = !preview.lk.canPlaybackAudio;
+    } else {
+      preview.speakerOn = !preview.speakerOn;
+    }
+    for (const element of preview.audioEls) element.muted = !preview.speakerOn;
+    this.dispatchEvent(new Event("change"));
+  }
+
+  async togglePreviewMic(id) {
+    const preview = this.previews.get(id);
+    if (!preview?.lk) return;
+    // Optimistic: flips right away so the button feels responsive, then rolls back on failure.
+    const wanted = !preview.micOn;
+    preview.micOn = wanted;
+    preview.micError = null;
+    this.dispatchEvent(new Event("change"));
+    try {
+      await preview.lk.localParticipant.setMicrophoneEnabled(wanted);
+    } catch (err) {
+      preview.micOn = !wanted;
+      preview.micError = "Micro refusé ou indisponible : vous écoutez sans parler.";
+      this.dispatchEvent(new Event("change"));
+    }
+  }
+
+  async togglePreviewCamera(id) {
+    const preview = this.previews.get(id);
+    if (!preview?.lk) return;
+    const wanted = !preview.camOn;
+    preview.camOn = wanted;
+    this.dispatchEvent(new Event("change"));
+    try {
+      await preview.lk.localParticipant.setCameraEnabled(wanted);
+    } catch (err) {
+      preview.camOn = !wanted;
+      preview.micError = "Caméra refusée ou indisponible.";
+      this.dispatchEvent(new Event("change"));
+    }
   }
 }
 
@@ -636,6 +739,7 @@ const VIEW_STYLE = `
   button.hangup { color: #fff; background: var(--error-color, #db4437); }
   button.highlight { color: var(--card-background-color, #fff); background: var(--primary-text-color, #212121); }
   button.attention { animation: blink 1s infinite; }
+  button:disabled { opacity: 0.35; pointer-events: none; }
   button.answer.attention { animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(67, 160, 71, 0.25); } }
   /* Phone in landscape: image on the left with the text under it, buttons in a column on the right. */
@@ -683,6 +787,9 @@ class TocTocView extends HTMLElement {
     };
     this._onChange = () => this.render();
     this.windowMode = false;
+    // Set by the dedicated intercom dashboard: it alone lets the preview talk (speaker, mic,
+    // and camera if there's a screen), the card and the floating window stay video-only.
+    this.dashboard = false;
   }
 
   get intercomId() {
@@ -719,12 +826,13 @@ class TocTocView extends HTMLElement {
   }
 
   // Round icon button; the label is the tooltip and the accessible name.
-  _button(label, icon, cls, action) {
+  _button(label, icon, cls, action, disabled = false) {
     const button = document.createElement("button");
     button.className = cls;
     button.title = label;
     button.setAttribute("aria-label", label);
     button.innerHTML = `<ha-icon icon="${icon}"></ha-icon>`;
+    button.disabled = disabled;
     button.addEventListener("click", action);
     this.$.actions.append(button);
   }
@@ -785,6 +893,8 @@ class TocTocView extends HTMLElement {
     const video = session?.video ?? preview?.video ?? null;
     // At rest the video only plays on request; a call resets the request.
     if (info.state !== "idle") this._live = false;
+    // Optimistic toggle: if the live video never comes (preview.failed), revert the button on its own.
+    if (info.state === "idle" && this._live && preview?.failed) this._live = false;
     // The bridge's go2rtc video has priority: the camera only stands in if it does not come.
     const waiting = info.video && (info.state !== "idle" || this._live) && !preview?.failed;
     const hidden = video || waiting || (info.state === "idle" && !this._live);
@@ -826,7 +936,7 @@ class TocTocView extends HTMLElement {
           this._button(
             session.camOn ? "Masquer ma caméra" : "Montrer ma caméra",
             session.camOn ? "mdi:video" : "mdi:video-off",
-            session.camOn ? "highlight" : "",
+            session.camOn ? "" : "highlight",
             () => toctoc.toggleCamera()
           );
         }
@@ -860,11 +970,48 @@ class TocTocView extends HTMLElement {
             last.repondu_par ? `répondu par ${last.repondu_par} (${last.duree} s)` : RESULTS[last.resultat] ?? last.resultat
           }`
         : "";
+      // On the dedicated dashboard, the talk buttons (speaker, camera, mic) always show so their
+      // layout stays stable; they are only enabled once the video (and its sound) is requested,
+      // and this stays a silent preview: no ring, no history, no notification.
+      if (this.dashboard) {
+        const preview = toctoc.previews.get(info.id);
+        const live = this._live;
+        const speaker = live && preview?.speakerOn && !preview?.audioBlocked;
+        this._button(
+          speaker ? "Couper le son" : "Activer le son",
+          speaker ? "mdi:volume-high" : "mdi:volume-off",
+          speaker ? "" : live && preview?.audioBlocked ? "highlight attention" : "highlight",
+          () => toctoc.togglePreviewSpeaker(info.id),
+          !live
+        );
+        if (info.screen) {
+          const camOn = live && preview?.camOn;
+          this._button(
+            camOn ? "Masquer ma caméra" : "Montrer ma caméra",
+            camOn ? "mdi:video" : "mdi:video-off",
+            camOn ? "" : "highlight",
+            () => toctoc.togglePreviewCamera(info.id),
+            !live
+          );
+        }
+        const micOn = live && preview?.micOn;
+        this._button(
+          micOn ? "Couper le micro" : "Ouvrir le micro",
+          micOn ? "mdi:microphone" : "mdi:microphone-off",
+          micOn ? "" : "highlight",
+          () => toctoc.togglePreviewMic(info.id),
+          !live
+        );
+        if (live && preview?.micError) {
+          $.error.textContent = preview.micError;
+          $.error.hidden = false;
+        }
+      }
       if (info.video || info.camera) {
         this._button(
           this._live ? "Masquer la vidéo" : "Voir la vidéo",
           this._live ? "mdi:cctv" : "mdi:cctv-off",
-          this._live ? "highlight" : "",
+          this._live ? "" : "highlight",
           () => {
             this._live = !this._live;
             this.render();
@@ -1064,6 +1211,7 @@ class TocTocPanel extends HTMLElement {
       const box = document.createElement("div");
       box.className = "box";
       const view = document.createElement("toctoc-view");
+      view.dashboard = true;
       view.hass = this._hass;
       view.intercomId = id;
       box.append(view);

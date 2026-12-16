@@ -339,7 +339,8 @@ async def test_preview_watches_without_answering(
     claims = jwt.decode(result["token"], SERVER["api_secret"], algorithms=["HS256"])
     assert result["bridge"] == BRIDGE_IDENTITY
     assert result["room"] == claims["video"]["room"] == ROOM
-    assert claims["video"]["canPublish"] is False
+    assert claims["video"]["canPublish"] is True
+    assert claims["video"]["canPublishSources"] == ["microphone"]
     assert claims["video"]["canPublishData"] is False
     assert claims["video"]["hidden"] is True
     assert claims["exp"] - claims["nbf"] == VIEWER_TOKEN_TTL

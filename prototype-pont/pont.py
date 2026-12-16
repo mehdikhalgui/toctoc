@@ -592,9 +592,19 @@ async def publish_camera_audio(track, room, room_ready, published=None):
     source = rtc.AudioSource(RATE, 1, queue_size_ms=100)
     await room_ready.wait()
     local = rtc.LocalAudioTrack.create_audio_track("sonnette-audio", source)
-    publication = await room.local_participant.publish_track(
+    publishing = asyncio.ensure_future(room.local_participant.publish_track(
         local, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
-    )
+    ))
+    try:
+        publication = await asyncio.shield(publishing)
+    except asyncio.CancelledError:
+        # Interrompue, la publication aboutirait sans que le SDK connaisse la piste (KeyError) :
+        # on la laisse finir pour qu'elle soit retirée avec les autres.
+        await asyncio.wait({publishing}, timeout=CLOSE_TIMEOUT)
+        if published is not None and publishing.done() and not publishing.cancelled() \
+                and publishing.exception() is None:
+            published.append(publishing.result())
+        raise
     if published is not None:
         published.append(publication)
     resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)

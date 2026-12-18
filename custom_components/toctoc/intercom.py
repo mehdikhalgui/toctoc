@@ -227,6 +227,19 @@ class Intercom:
                 event_listener(event_type, data or {})
 
     @callback
+    def _ring_user_ids(self) -> list[str] | None:
+        """Users whose phone was chosen to ring for this intercom, or None if unrestricted."""
+        persons = self.config.get(CONF_NOTIFY_PERSONS)
+        if not persons:
+            return None
+        return [
+            user_id
+            for person in persons
+            if (state := self.hass.states.get(person))
+            and (user_id := state.attributes.get("user_id"))
+        ]
+
+    @callback
     def info(self) -> dict[str, Any]:
         """State shown by the call window, the card and the panel."""
         call = self.call
@@ -249,6 +262,8 @@ class Intercom:
             # Users who refused every press so far: their windows stay closed.
             "declined": [u for u in call.declined if call.is_declined(u)] if call else [],
             "last_call": self.last_call,
+            # None when no person is configured: ring for everyone, as before.
+            "ring_users": self._ring_user_ids(),
         }
 
     @callback

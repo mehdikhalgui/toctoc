@@ -1353,6 +1353,17 @@ async def watch_loop(interval=1.0, threshold=2.0):
             LOG.warning("Pont figé pendant %.0f s : appels et flux suspendus", late)
 
 
+def log_unhandled_exception(loop, context):
+    """Journalise toute exception non récupérée dans une tâche de fond (watchdog, flux, ...).
+
+    Sans ce handler, asyncio ne la signale (via "Task exception was never retrieved")
+    qu'au passage du ramasse-miettes, parfois bien plus tard, voire jamais si la tâche
+    reste référencée : le pont semble alors s'être arrêté sans aucune trace.
+    """
+    exc = context.get("exception")
+    LOG.error("Exception non gérée dans une tâche de fond : %s", context.get("message"), exc_info=exc)
+
+
 def disable_quick_edit():
     """Sous Windows, un clic dans la console met en pause le programme qui y écrit : on l'empêche."""
     if os.name != "nt":
@@ -1388,6 +1399,7 @@ async def serve(args):
     if not secret:
         raise ValueError("Le secret partagé est obligatoire")
     disable_quick_edit()
+    asyncio.get_running_loop().set_exception_handler(log_unhandled_exception)
     watchdog = asyncio.create_task(watch_loop())
     async with aiohttp.ClientSession() as session:
         runner = web.AppRunner(create_app(secret, session))
@@ -1429,13 +1441,13 @@ def main():
     try:
         asyncio.run(serve(args) if args.serve else run(args))
     except KeyboardInterrupt:
-        LOG.info("Service pont arrêté")
+        LOG.info("Ctrl+C détecté : arrêt du service pont demandé")
     except TimeoutError:
         LOG.error("Délai dépassé en attendant la connexion ou les trames audio/vidéo")
         raise SystemExit(1)
-    except Exception as exc:
-        LOG.error("%s", exc)
-        raise SystemExit(1) from exc
+    except Exception:
+        LOG.exception("Arrêt du pont suite à une erreur non gérée")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

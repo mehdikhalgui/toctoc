@@ -261,7 +261,12 @@ class TocToc extends EventTarget {
   alerting() {
     if (!this.ringHere) return [];
     return [...this.intercoms.values()].filter(
-      (info) => info.state !== "idle" && !this.isDismissed(info) && this.session?.id !== info.id
+      (info) =>
+        info.state !== "idle" &&
+        !this.isDismissed(info) &&
+        this.session?.id !== info.id &&
+        // ring_users is null when the intercom notifies everyone; otherwise only those chosen.
+        (!info.ring_users || !this.userId || info.ring_users.includes(this.userId))
     );
   }
 
@@ -485,11 +490,17 @@ class TocToc extends EventTarget {
 
   _syncPreviews() {
     const wanted = new Set();
+    // A view explicitly asking to see the video (not just a ringing call pulling it in):
+    // turns the preview's sound on too, the first time it starts being wanted.
+    const liveRequested = new Set();
     for (const view of this.views) {
       const info = view.intercomId && this.intercoms.get(view.intercomId);
       if (!info?.video) continue;
       const call = info.state !== "idle";
-      if (call ? !(this.session?.id === info.id && this.session.video) : view._live) wanted.add(info.id);
+      if (call ? !(this.session?.id === info.id && this.session.video) : view._live) {
+        wanted.add(info.id);
+        if (!call && view._live) liveRequested.add(info.id);
+      }
     }
     for (const [id, preview] of this.previews) {
       const info = this.intercoms.get(id);
@@ -502,7 +513,7 @@ class TocToc extends EventTarget {
         this._openPreview(info.id);
       }
     }
-    for (const [id, preview] of this.previews) this._wantVideo(preview, wanted.has(id));
+    for (const [id, preview] of this.previews) this._wantVideo(preview, wanted.has(id), liveRequested.has(id));
   }
 
   _openPreview(id) {
@@ -515,7 +526,10 @@ class TocToc extends EventTarget {
       // the microphone and the camera (if the intercom has a screen) are started on request.
       // This participant stays hidden even while talking: it is a preview, not a call.
       audioEls: new Set(),
-      speakerOn: true,
+      // Muted until a view explicitly asks to see the video (dashboard "voir la vidéo"):
+      // a ringing call also wants this preview on every popup, and should stay silent
+      // until the user actually answers.
+      speakerOn: false,
       audioBlocked: false,
       micOn: false,
       micError: null,
@@ -635,8 +649,9 @@ class TocToc extends EventTarget {
   }
 
   // Each time a view starts showing the video, the camera stands in if it does not come in time.
-  _wantVideo(preview, wanted) {
+  _wantVideo(preview, wanted, liveRequested = false) {
     if (preview.wanted === wanted) return;
+    if (wanted && liveRequested) preview.speakerOn = true;
     preview.wanted = wanted;
     clearTimeout(preview.timer);
     const failed = preview.failed;

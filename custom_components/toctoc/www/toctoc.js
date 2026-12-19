@@ -739,7 +739,12 @@ const VIEW_STYLE = `
   .badge.in_call { background: var(--success-color, #43a047); }
   @keyframes blink { 50% { opacity: 0.5; } }
   .media { position: relative; background: #000; border-radius: 8px; overflow: hidden; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; }
-  .media video { width: 100%; height: 100%; object-fit: contain; }
+  /* Stays laid out (not display: none) and at opacity 0 while waiting for a frame, so mobile
+     browsers that suspend decoding of display:none videos still fire "loadeddata". No transition:
+     the moment the track is detached (video off) the browser's empty-video look (broken icon,
+     stale frame) must disappear instantly behind the placeholder, not fade into view. */
+  .media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; }
+  .media video.show { opacity: 1; }
   .media .camera { width: 100%; }
   .media .placeholder { color: #888; --mdc-icon-size: 64px; }
   .status { margin-top: 8px; font-weight: 500; }
@@ -779,7 +784,7 @@ class TocTocView extends HTMLElement {
       <div class="main">
         <div class="head"><span class="name"></span><span class="badge"></span></div>
         <div class="media">
-          <video autoplay playsinline muted hidden></video>
+          <video autoplay playsinline muted></video>
           <div class="camera" hidden></div>
           <ha-icon class="placeholder" icon="mdi:doorbell-video"></ha-icon>
         </div>
@@ -877,10 +882,26 @@ class TocTocView extends HTMLElement {
   _showVideo(track) {
     const video = this.$.video;
     if (video._track === track) return;
+    // Drop to opacity 0 before detaching, so the old track's last frame or the browser's
+    // empty-video look never gets painted, even for a single frame.
+    video.classList.remove("show");
     video._track?.detach(video);
+    video.removeEventListener("loadeddata", video._onFrameReady);
     video._track = track;
-    if (track) track.attach(video);
-    video.hidden = !track;
+    // A freshly attached track has no decoded frame yet: the browser would otherwise show its
+    // own empty-video UI (black on desktop, a big play glyph on mobile) until one arrives. Keep
+    // the placeholder up and the video at opacity 0 (not display: none, which can make some
+    // mobile browsers suspend decoding and never fire the event) until "loadeddata" confirms a
+    // real frame is ready, instead of guessing with a timer.
+    this._videoReady = false;
+    if (track) {
+      track.attach(video);
+      video._onFrameReady = () => {
+        this._videoReady = true;
+        this.render();
+      };
+      video.addEventListener("loadeddata", video._onFrameReady, { once: true });
+    }
   }
 
   async _showCamera(entity) {
@@ -928,7 +949,11 @@ class TocTocView extends HTMLElement {
     $.badge.textContent = { idle: "Au repos", ringing: "Sonne", in_call: "En communication" }[info.state];
 
     const preview = toctoc.previews.get(info.id);
-    const video = session?.video ?? preview?.video ?? null;
+    // Gate the standby preview's video by the button's own request, not just by the track's
+    // presence: unsubscribing from it is an async round trip to the server, so clicking "Masquer
+    // la vidéo" must drop straight to the placeholder instead of waiting for that to complete.
+    // A real call's video (session.video) is always shown regardless of this toggle.
+    const video = session?.video ?? (this._live ? preview?.video : null) ?? null;
     // At rest the video only plays on request; a call resets the request.
     if (info.state !== "idle") this._live = false;
     // Optimistic toggle: if the live video never comes (preview.failed), revert the button on its own.
@@ -938,9 +963,11 @@ class TocTocView extends HTMLElement {
     const hidden = video || waiting || (info.state === "idle" && !this._live);
     const camera = hidden ? null : info.camera;
     this._showVideo(video);
+    const videoShown = !!video && this._videoReady;
+    $.video.classList.toggle("show", videoShown);
     this._showCamera(camera);
     $.camera.hidden = !camera;
-    $.placeholder.hidden = !!video || !!camera;
+    $.placeholder.hidden = videoShown || !!camera;
 
     const people = info.participants.length ? `Participants : ${info.participants.join(", ")}` : "";
     if (session) {

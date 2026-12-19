@@ -841,15 +841,37 @@ class TocTocView extends HTMLElement {
   }
 
   // Round icon button; the label is the tooltip and the accessible name.
+  // Reuses the existing button at this slot instead of recreating it, so a render triggered
+  // while the pointer hovers a button (e.g. on every `hass` update) doesn't drop and reapply
+  // its :hover style, which made the button flash/blink under the mouse.
   _button(label, icon, cls, action, disabled = false) {
-    const button = document.createElement("button");
-    button.className = cls;
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    button.innerHTML = `<ha-icon icon="${icon}"></ha-icon>`;
+    const actions = this.$.actions;
+    let button = actions.children[this._btnIdx];
+    if (!button) {
+      button = document.createElement("button");
+      button.innerHTML = `<ha-icon></ha-icon>`;
+      actions.append(button);
+    }
+    this._btnIdx++;
+    if (button.className !== cls) button.className = cls;
+    if (button.title !== label) {
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    }
+    const iconEl = button.firstElementChild;
+    if (iconEl.getAttribute("icon") !== icon) iconEl.setAttribute("icon", icon);
     button.disabled = disabled;
-    button.addEventListener("click", action);
-    this.$.actions.append(button);
+    if (button._clickAction !== action) {
+      if (button._clickAction) button.removeEventListener("click", button._clickAction);
+      button.addEventListener("click", action);
+      button._clickAction = action;
+    }
+  }
+
+  // Drops any button left over from a previous render that had more of them.
+  _trimButtons() {
+    const actions = this.$.actions;
+    while (actions.children.length > this._btnIdx) actions.lastElementChild.remove();
   }
 
   _showVideo(track) {
@@ -890,9 +912,10 @@ class TocTocView extends HTMLElement {
     const info = toctoc.intercoms.get(this._id);
     const session = toctoc.session?.id === this._id ? toctoc.session : null;
     const $ = this.$;
-    $.actions.replaceChildren();
     $.error.hidden = true;
+    this._btnIdx = 0;
     if (!info) {
+      $.actions.replaceChildren();
       $.name.textContent = "Interphone";
       $.badge.textContent = "";
       $.status.textContent = "Interphone introuvable ou intégration non chargée.";
@@ -965,6 +988,7 @@ class TocTocView extends HTMLElement {
       this._button(session.status === "erreur" ? "Fermer" : "Raccrocher", "mdi:phone-hangup", "hangup", () =>
         toctoc.leave()
       );
+      this._trimButtons();
       return;
     }
 
@@ -1044,6 +1068,7 @@ class TocTocView extends HTMLElement {
       const label = info.state === "ringing" ? "Refuser" : "Ignorer";
       this._button(label, "mdi:phone-hangup", "hangup", () => toctoc.dismiss(info.id));
     }
+    this._trimButtons();
   }
 }
 

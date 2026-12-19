@@ -74,6 +74,9 @@
             "answer_with": "Answer button opens",
             "ring_when_silent": "Ring even in silent mode",
             "has_screen": "Screen at the doorbell",
+            "selfview": "Show my camera as an overlay",
+            "selfview_position": "Overlay position",
+            "selfview_ratio": "Overlay size",
             "quick_action": "Quick action",
             "quick_action_name": "Quick action button label",
             "refresh_image": "Refresh the image while ringing",
@@ -93,6 +96,9 @@
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
             "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
             "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "selfview": "Check to see your own camera, small, overlaid on the video during the call (requires a screen at the doorbell and the camera turned on).",
+            "selfview_position": "Corner of the image where my camera overlay is shown.",
+            "selfview_ratio": "Width of my camera overlay, as a fraction of the doorbell video width.",
             "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
             "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
             "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
@@ -115,6 +121,9 @@
             "answer_with": "Answer button opens",
             "ring_when_silent": "Ring even in silent mode",
             "has_screen": "Screen at the doorbell",
+            "selfview": "Show my camera as an overlay",
+            "selfview_position": "Overlay position",
+            "selfview_ratio": "Overlay size",
             "quick_action": "Quick action",
             "quick_action_name": "Quick action button label",
             "refresh_image": "Refresh the image while ringing",
@@ -134,6 +143,9 @@
             "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
             "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
             "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "selfview": "Check to see your own camera, small, overlaid on the video during the call (requires a screen at the doorbell and the camera turned on).",
+            "selfview_position": "Corner of the image where my camera overlay is shown.",
+            "selfview_ratio": "Width of my camera overlay, as a fraction of the doorbell video width.",
             "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
             "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
             "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
@@ -216,6 +228,14 @@
       "options": {
         "ha": "The Home Assistant call window",
         "meet": "LiveKit Meet"
+      }
+    },
+    "selfview_position": {
+      "options": {
+        "bas-droite": "Bottom right",
+        "bas-gauche": "Bottom left",
+        "haut-droite": "Top right",
+        "haut-gauche": "Top left"
       }
     }
   }

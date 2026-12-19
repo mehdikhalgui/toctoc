@@ -74,6 +74,9 @@
             "answer_with": "Le bouton Répondre ouvre",
             "ring_when_silent": "Sonner même en mode silencieux",
             "has_screen": "Écran à la sonnette",
+            "selfview": "Montrer ma caméra en incrustation",
+            "selfview_position": "Position de l'incrustation",
+            "selfview_ratio": "Taille de l'incrustation",
             "quick_action": "Action rapide",
             "quick_action_name": "Nom du bouton d'action rapide",
             "refresh_image": "Rafraîchir l'image pendant la sonnerie",
@@ -93,6 +96,9 @@
             "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
             "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
             "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "selfview": "Cocher pour voir sa propre caméra, en petit, superposée sur la vidéo pendant l'appel (nécessite un écran à la sonnette et que la caméra soit activée).",
+            "selfview_position": "Coin de l'image où afficher l'incrustation de ma caméra.",
+            "selfview_ratio": "Largeur de l'incrustation de ma caméra, en fraction de la largeur de la vidéo de l'interphone.",
             "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
             "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
             "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
@@ -115,6 +121,9 @@
             "answer_with": "Le bouton Répondre ouvre",
             "ring_when_silent": "Sonner même en mode silencieux",
             "has_screen": "Écran à la sonnette",
+            "selfview": "Montrer ma caméra en incrustation",
+            "selfview_position": "Position de l'incrustation",
+            "selfview_ratio": "Taille de l'incrustation",
             "quick_action": "Action rapide",
             "quick_action_name": "Nom du bouton d'action rapide",
             "refresh_image": "Rafraîchir l'image pendant la sonnerie",
@@ -134,6 +143,9 @@
             "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
             "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
             "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "selfview": "Cocher pour voir sa propre caméra, en petit, superposée sur la vidéo pendant l'appel (nécessite un écran à la sonnette et que la caméra soit activée).",
+            "selfview_position": "Coin de l'image où afficher l'incrustation de ma caméra.",
+            "selfview_ratio": "Largeur de l'incrustation de ma caméra, en fraction de la largeur de la vidéo de l'interphone.",
             "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
             "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
             "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
@@ -216,6 +228,14 @@
       "options": {
         "ha": "La fenêtre d'appel de Home Assistant",
         "meet": "LiveKit Meet"
+      }
+    },
+    "selfview_position": {
+      "options": {
+        "bas-droite": "Bas à droite",
+        "bas-gauche": "Bas à gauche",
+        "haut-droite": "Haut à droite",
+        "haut-gauche": "Haut à gauche"
       }
     }
   }

@@ -19,6 +19,38 @@ const getHass = () => document.querySelector("home-assistant")?.hass;
 const hhmm = (iso) =>
   iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 
+// Matches the Python side's DEFAULT_SELFVIEW_RATIO; used when an intercom's info has no
+// selfview_ratio yet (older backend).
+const DEFAULT_SELFVIEW_RATIO = 0.33;
+
+// Shape of the self-view rectangle before a real frame has arrived: the camera's own aspect
+// ratio from the last frame we actually saw (it rarely changes on the same device), falling
+// back to a plain guess the very first time. Refined every time a fresh frame arrives.
+const SELFVIEW_ASPECT_KEY = "toctoc.selfview-aspect";
+const DEFAULT_SELFVIEW_ASPECT = "4 / 3";
+const getStoredSelfviewAspect = () => localStorage.getItem(SELFVIEW_ASPECT_KEY) || DEFAULT_SELFVIEW_ASPECT;
+
+// On phones, the front camera's raw aspect ratio is a poor fit for a small self-view box: too
+// elongated and not framed on the face. Desktop webcams are fine as-is (not touched). Detected
+// via pointer:coarse (same condition as the matching CSS media query below) rather than a
+// screen-size check, so e.g. a tablet with a mouse keeps the native behavior.
+const isMobileDevice = () =>
+  window.matchMedia?.("(pointer: coarse)").matches || /Mobi|Android/i.test(navigator.userAgent);
+const SELFVIEW_MOBILE_ASPECT = "4 / 5";
+// Requesting this aspect ratio straight from getUserMedia (rather than only cropping on
+// display) means the phone also *captures and sends* a near-square frame, not a wide one later
+// cropped — less bandwidth, no separate "what we show" vs "what we send" logic needed.
+const mobileVideoCaptureOptions = () => (isMobileDevice() ? { aspectRatio: 4 / 5 } : undefined);
+
+// The bundled livekit-client has no setCameraEnabled wrapper (only setMicrophoneEnabled is
+// present); setTrackEnabled is the lower-level method it normally wraps, and works the same way.
+const setCameraEnabled = (room, enabled) =>
+  room.localParticipant.setTrackEnabled(
+    window.LivekitClient.Track.Source.Camera,
+    enabled,
+    enabled ? mobileVideoCaptureOptions() : undefined,
+  );
+
 async function waitHass() {
   for (;;) {
     const hass = getHass();
@@ -137,6 +169,9 @@ class TocToc extends EventTarget {
     this.audioBox = document.createElement("div");
     this.audioBox.hidden = true;
     this.window = document.createElement("toctoc-window");
+    // A camera that drops mid-stream (unplugged, OS permission revoked…) is retried here once
+    // the device list changes back, instead of needing the user to toggle the button again.
+    navigator.mediaDevices?.addEventListener?.("devicechange", () => this._recoverCameras());
     this._start();
   }
 
@@ -319,6 +354,14 @@ class TocToc extends EventTarget {
       micError: null,
       speakerOn: this.speakerFirst,
       camOn: false,
+      // Set once the user asks to show the camera, kept true across a dropped/retried device
+      // (see camLost) and cleared only by the user turning it back off.
+      camWanted: false,
+      // The camera was on and disappeared on its own: _recoverCameras() retries it, and the
+      // self-view rectangle shows a "lost" icon instead of hiding, while this stays true.
+      camLost: false,
+      // My own camera track, shown back to me as a self-view PIP (see _showSelfView).
+      selfVideo: null,
       audioBlocked: false,
       video: null,
       lk: null,
@@ -359,6 +402,19 @@ class TocToc extends EventTarget {
         .on(LK.RoomEvent.AudioPlaybackStatusChanged, () => {
           session.audioBlocked = !room.canPlaybackAudio;
           this._update();
+        })
+        // Catches the camera stopping on its own (device unplugged, permission revoked…). LiveKit
+        // itself tries to restart the track and, only if that fails, mutes it instead of
+        // unpublishing it (client-sdk-js#2035) — so TrackMuted, not LocalTrackUnpublished, is the
+        // signal here. The self-view PIP falls back to its "lost" placeholder, and
+        // _recoverCameras() retries once the device list changes back.
+        .on(LK.RoomEvent.TrackMuted, (publication, participant) => {
+          if (participant === room.localParticipant && publication.source === LK.Track.Source.Camera) {
+            session.camOn = false;
+            session.selfVideo = null;
+            if (session.camWanted) session.camLost = true;
+            this._update();
+          }
         })
         .on(LK.RoomEvent.Disconnected, () => {
           if (this.session === session) this._clearSession();
@@ -445,15 +501,76 @@ class TocToc extends EventTarget {
   async toggleCamera() {
     const session = this.session;
     if (!session?.lk) return;
-    const wanted = !session.camOn;
+    const wanted = !session.camWanted;
+    session.camWanted = wanted;
+    session.camLost = false;
     session.camOn = wanted;
     this._update();
+    if (wanted) {
+      await this._enableCamera(session, session.lk);
+    } else {
+      try {
+        await setCameraEnabled(session.lk, false);
+      } catch (err) {
+        // Turning it off never fails in a way the UI needs to show.
+      }
+      session.selfVideo = null;
+    }
+    this._update();
+  }
+
+  // Turns a call's or preview's own camera on, used both for the user's explicit request and
+  // for _recoverCameras()'s silent retries. `target` is a call session or a preview (both carry
+  // camWanted/camOn/camLost/selfVideo/micError).
+  async _enableCamera(target, room) {
+    if (!room || target._camBusy) return;
+    target._camBusy = true;
     try {
-      await session.lk.localParticipant.setCameraEnabled(wanted);
+      // A camera lost mid-stream is still published, just muted (see the TrackMuted handlers
+      // above): setCameraEnabled() would call its plain unmute(), which — unlike audio — never
+      // reacquires the device for a video track whose MediaStreamTrack has ended
+      // (client-sdk-js#2035), leaving the picture frozen forever. restartTrack() re-runs
+      // getUserMedia and swaps in the fresh stream on the same publication instead.
+      const existing = room.localParticipant.getTrackPublication(window.LivekitClient.Track.Source.Camera);
+      if (existing?.track) {
+        await existing.track.restartTrack(mobileVideoCaptureOptions());
+        if (existing.isMuted) await existing.unmute();
+        target.camOn = true;
+        target.camLost = false;
+        target.selfVideo = existing.videoTrack ?? existing.track;
+      } else {
+        const publication = await setCameraEnabled(room, true);
+        target.camOn = true;
+        target.camLost = false;
+        target.selfVideo = publication?.videoTrack ?? null;
+      }
     } catch (err) {
-      session.camOn = !wanted;
-      session.micError = "Caméra refusée ou indisponible.";
+      target.camOn = false;
+      target.selfVideo = null;
+      // A first attempt failing is reported to the user; a retry failing again just waits
+      // silently for the next devicechange instead of repeating the error.
+      if (!target.camLost) {
+        target.camWanted = false;
+        target.micError = "Caméra refusée ou indisponible.";
+      }
+    }
+    target._camBusy = false;
+  }
+
+  // Retries a camera that disappeared mid-stream (see LocalTrackUnpublished above), triggered by
+  // the device list changing. devicechange can fire a moment before the OS makes the camera
+  // usable again, hence the short delay before actually retrying.
+  async _recoverCameras() {
+    await sleep(500);
+    if (this.session?.camLost) {
+      await this._enableCamera(this.session, this.session.lk);
       this._update();
+    }
+    for (const preview of this.previews.values()) {
+      if (preview.camLost) {
+        await this._enableCamera(preview, preview.lk);
+        this.dispatchEvent(new Event("change"));
+      }
     }
   }
 
@@ -534,6 +651,9 @@ class TocToc extends EventTarget {
       micOn: false,
       micError: null,
       camOn: false,
+      // See session.camWanted/camLost above: same meaning, for the standby preview's camera.
+      camWanted: false,
+      camLost: false,
       wanted: false,
       failed: false,
       timer: null,
@@ -590,6 +710,19 @@ class TocToc extends EventTarget {
           preview.audioBlocked = !room.canPlaybackAudio;
           this.dispatchEvent(new Event("change"));
         })
+        // Catches the camera stopping on its own (device unplugged, permission revoked…). LiveKit
+        // itself tries to restart the track and, only if that fails, mutes it instead of
+        // unpublishing it (client-sdk-js#2035) — so TrackMuted, not LocalTrackUnpublished, is the
+        // signal here. The self-view PIP falls back to its "lost" placeholder, and
+        // _recoverCameras() retries once the device list changes back.
+        .on(LK.RoomEvent.TrackMuted, (publication, participant) => {
+          if (participant === room.localParticipant && publication.source === LK.Track.Source.Camera) {
+            preview.camOn = false;
+            preview.selfVideo = null;
+            if (preview.camWanted) preview.camLost = true;
+            this.dispatchEvent(new Event("change"));
+          }
+        })
         .on(LK.RoomEvent.Disconnected, () => {
           // LiveKit gave up reconnecting by itself: start again with a new token.
           if (this.previews.get(id) !== preview || preview.lk !== room) return;
@@ -619,6 +752,8 @@ class TocToc extends EventTarget {
     preview.micOn = false;
     preview.micError = null;
     preview.camOn = false;
+    preview.camWanted = false;
+    preview.camLost = false;
     preview.audioBlocked = false;
     if (preview.video) {
       preview.video = null;
@@ -717,16 +852,31 @@ class TocToc extends EventTarget {
   async togglePreviewCamera(id) {
     const preview = this.previews.get(id);
     if (!preview?.lk) return;
-    const wanted = !preview.camOn;
+    const wanted = !preview.camWanted;
+    preview.camWanted = wanted;
+    preview.camLost = false;
     preview.camOn = wanted;
+    preview.micError = null;
     this.dispatchEvent(new Event("change"));
-    try {
-      await preview.lk.localParticipant.setCameraEnabled(wanted);
-    } catch (err) {
-      preview.camOn = !wanted;
-      preview.micError = "Caméra refusée ou indisponible.";
-      this.dispatchEvent(new Event("change"));
+    if (wanted) {
+      await this._enableCamera(preview, preview.lk);
+    } else {
+      try {
+        await setCameraEnabled(preview.lk, false);
+      } catch (err) {
+        // Turning it off never fails in a way the UI needs to show.
+      }
+      preview.selfVideo = null;
     }
+    this.dispatchEvent(new Event("change"));
+  }
+
+  // Called when the standby "Voir la vidéo" toggle is turned off: the camera button then hides,
+  // but without this the device's camera would otherwise keep running and, worse, still show as
+  // "on" (camWanted) the next time the video is requested.
+  stopPreviewCamera(id) {
+    const preview = this.previews.get(id);
+    if (preview?.camWanted) this.togglePreviewCamera(id);
   }
 }
 
@@ -747,6 +897,31 @@ const VIEW_STYLE = `
   .media video.show { opacity: 1; }
   .media .camera { width: 100%; }
   .media .placeholder { color: #888; --mdc-icon-size: 64px; }
+  /* My own camera, shown back to me in a corner as soon as I ask for it (mirrored, like a
+     selfie) — not only once its video actually arrives. Width is set inline per intercom
+     (selfview_ratio); the aspect ratio is also set inline (see _showSelfView), from the stored
+     ratio of the camera's last real frame until a new one arrives to refine it, so the box is
+     already the right shape before the stream starts. A black background and an icon (webcam /
+     webcam-off while there is no frame) stand in for the video the same way ".placeholder" does
+     for the main image. */
+  .media .selfview { position: absolute; inset: auto; background: #000; border-radius: 6px; overflow: hidden; z-index: 1; display: flex; align-items: center; justify-content: center; }
+  /* "display: flex" above beats the browser's own "[hidden] { display: none }" rule (same
+     specificity, author stylesheet wins): without this, turning the camera off left the black
+     rectangle on screen since the "hidden" attribute stopped actually hiding it. */
+  .media .selfview[hidden] { display: none; }
+  .media .selfview video { transform: scaleX(-1); }
+  .media .selfview .selfview-icon { color: #888; --mdc-icon-size: 32px; }
+  .media .selfview.pip-bas-droite { right: 8px; bottom: 8px; }
+  .media .selfview.pip-bas-gauche { left: 8px; bottom: 8px; }
+  .media .selfview.pip-haut-droite { right: 8px; top: 8px; }
+  .media .selfview.pip-haut-gauche { left: 8px; top: 8px; }
+  /* Phones only (matches isMobileDevice()'s pointer:coarse check): the front camera's native
+     aspect ratio is a poor fit for a small box (too elongated, not framed on the face), so a
+     near-square box crops the frame instead of showing it whole. object-position "top" favors
+     the face, which is usually in the upper part of a front-camera frame. */
+  @media (pointer: coarse) {
+    .media .selfview video { object-fit: cover; object-position: center top; }
+  }
   .status { margin-top: 8px; font-weight: 500; }
   .detail { color: var(--secondary-text-color); font-size: 0.9em; margin-top: 2px; }
   .detail.error { color: var(--error-color, #db4437); }
@@ -787,6 +962,10 @@ class TocTocView extends HTMLElement {
           <video autoplay playsinline muted></video>
           <div class="camera" hidden></div>
           <ha-icon class="placeholder" icon="mdi:doorbell-video"></ha-icon>
+          <div class="selfview" hidden>
+            <video autoplay playsinline muted></video>
+            <ha-icon class="selfview-icon"></ha-icon>
+          </div>
         </div>
         <div class="status"></div>
         <div class="detail"></div>
@@ -800,6 +979,9 @@ class TocTocView extends HTMLElement {
       video: $("video"),
       camera: $(".camera"),
       placeholder: $(".placeholder"),
+      selfview: $(".selfview"),
+      selfviewVideo: $(".selfview video"),
+      selfviewIcon: $(".selfview-icon"),
       status: $(".status"),
       detail: $(".detail"),
       error: $(".detail.error"),
@@ -840,9 +1022,13 @@ class TocTocView extends HTMLElement {
   disconnectedCallback() {
     toctoc.removeEventListener("change", this._onChange);
     toctoc.views.delete(this);
+    // General case for "changer de page": this view is torn down (navigation, card removed...)
+    // regardless of the "Masquer la vidéo" button, so make sure its camera doesn't keep running.
+    if (this._id) toctoc.stopPreviewCamera(this._id);
     toctoc.schedulePreviews();
     clearInterval(this._hassTimer);
     this._showVideo(null);
+    this._showSelfView(false, null, false);
   }
 
   // Round icon button; the label is the tooltip and the accessible name.
@@ -904,6 +1090,48 @@ class TocTocView extends HTMLElement {
     }
   }
 
+  // My own camera, shown as a small picture-in-picture rectangle as soon as I ask for it
+  // (`wanted`), not only once the track itself has a frame to show — a black box with an icon
+  // stands in until then, the same way the main placeholder does. `lost` switches that icon
+  // (webcam-off) when a working camera disappears mid-stream instead of hiding the rectangle.
+  // Configured per intercom: whether to show it at all, in which corner, and how wide (as a
+  // fraction of the intercom video width); the height follows the camera's own aspect ratio,
+  // remembered in localStorage from the last real frame since it rarely changes on one device.
+  _showSelfView(wanted, track, lost, position = "bas-droite", ratio = DEFAULT_SELFVIEW_RATIO) {
+    const el = this.$.selfview;
+    const video = this.$.selfviewVideo;
+    if (el._track !== track) {
+      video.classList.remove("show");
+      el._track?.detach(video);
+      video.removeEventListener("loadeddata", video._onFrameReady);
+      el._track = track;
+      el._ready = false;
+      if (track) {
+        track.attach(video);
+        video._onFrameReady = () => {
+          el._ready = true;
+          if (video.videoWidth && video.videoHeight && !isMobileDevice()) {
+            localStorage.setItem(SELFVIEW_ASPECT_KEY, `${video.videoWidth} / ${video.videoHeight}`);
+          }
+          this.render();
+        };
+        video.addEventListener("loadeddata", video._onFrameReady, { once: true });
+      }
+    }
+    el.hidden = !wanted;
+    if (!wanted) return;
+    video.classList.toggle("show", el._ready);
+    el.className = `selfview pip-${position}`;
+    el.style.width = `${ratio * 100}%`;
+    el.style.aspectRatio = isMobileDevice()
+      ? SELFVIEW_MOBILE_ASPECT
+      : el._ready && video.videoWidth
+        ? `${video.videoWidth} / ${video.videoHeight}`
+        : getStoredSelfviewAspect();
+    this.$.selfviewIcon.hidden = el._ready;
+    this.$.selfviewIcon.setAttribute("icon", lost ? "mdi:webcam-off" : "mdi:webcam");
+  }
+
   async _showCamera(entity) {
     if (entity === this._cameraEntity) return;
     this._cameraEntity = entity;
@@ -942,6 +1170,7 @@ class TocTocView extends HTMLElement {
       $.status.textContent = "Interphone introuvable ou intégration non chargée.";
       $.detail.textContent = "";
       this._showVideo(null);
+      this._showSelfView(false, null, false);
       return;
     }
     $.name.textContent = info.name;
@@ -965,6 +1194,20 @@ class TocTocView extends HTMLElement {
     this._showVideo(video);
     const videoShown = !!video && this._videoReady;
     $.video.classList.toggle("show", videoShown);
+    // Self-view: my own camera, shown back to me as soon as I ask for it — in a real call
+    // (session.camWanted) or in the standby dashboard preview (preview.camWanted) — and the
+    // intercom/config allow it (screen + selfview option). Its track may still be null while
+    // connecting or if the camera is momentarily lost; _showSelfView shows a placeholder then.
+    const selfOn = !!(info.screen && info.selfview && (session ? session.camWanted : this._live && preview?.camWanted));
+    const selfVideo = selfOn ? (session ? session.selfVideo : preview?.selfVideo) ?? null : null;
+    const selfLost = selfOn && !!(session ? session.camLost : preview?.camLost);
+    this._showSelfView(
+      selfOn,
+      selfVideo,
+      selfLost,
+      info.selfview_position,
+      info.selfview_ratio ?? DEFAULT_SELFVIEW_RATIO
+    );
     this._showCamera(camera);
     $.camera.hidden = !camera;
     $.placeholder.hidden = videoShown || !!camera;
@@ -999,9 +1242,9 @@ class TocTocView extends HTMLElement {
         );
         if (info.screen) {
           this._button(
-            session.camOn ? "Masquer ma caméra" : "Montrer ma caméra",
-            session.camOn ? "mdi:video" : "mdi:video-off",
-            session.camOn ? "highlight" : "",
+            session.camWanted ? "Masquer ma caméra" : "Montrer ma caméra",
+            session.camWanted ? "mdi:video" : "mdi:video-off",
+            session.camWanted ? "highlight" : "",
             () => toctoc.toggleCamera()
           );
         }
@@ -1051,7 +1294,7 @@ class TocTocView extends HTMLElement {
           !live
         );
         if (info.screen) {
-          const camOn = live && preview?.camOn;
+          const camOn = live && preview?.camWanted;
           this._button(
             camOn ? "Masquer ma caméra" : "Montrer ma caméra",
             camOn ? "mdi:video" : "mdi:video-off",
@@ -1080,6 +1323,7 @@ class TocTocView extends HTMLElement {
           this._live ? "highlight" : "",
           () => {
             this._live = !this._live;
+            if (!this._live) toctoc.stopPreviewCamera(info.id);
             this.render();
             toctoc.schedulePreviews();
           }

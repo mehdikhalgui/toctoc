@@ -54,13 +54,19 @@ from .const import (
     CONF_REFRESH_IMAGE_INTERVAL,
     CONF_RING_TIMEOUT,
     CONF_RING_WHEN_SILENT,
+    CONF_SELFVIEW,
+    CONF_SELFVIEW_POSITION,
+    CONF_SELFVIEW_RATIO,
     CONF_TALK_STREAM,
     CONF_TRIGGER_ENTITY,
     CONF_VIDEO_STREAM,
     DEFAULT_REFRESH_IMAGE_INTERVAL,
     DEFAULT_RING_TIMEOUT,
+    DEFAULT_SELFVIEW_RATIO,
     DOMAIN,
     QUICK_ACTION_SERVICES,
+    SELFVIEW_BOTTOM_RIGHT,
+    SELFVIEW_POSITIONS,
     SUBENTRY_INTERCOM,
 )
 from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError
@@ -158,10 +164,9 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
 def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
     def key(name: str, required: bool = False, default: Any = None) -> vol.Marker:
         marker = vol.Required if required else vol.Optional
-        if name in defaults:
-            return marker(name, description={"suggested_value": defaults[name]})
-        if default is not None:
-            return marker(name, default=default)
+        current = defaults.get(name, default)
+        if current is not None:
+            return marker(name, description={"suggested_value": current}, default=current)
         return marker(name)
 
     return vol.Schema(
@@ -193,6 +198,17 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
             ),
             key(CONF_RING_WHEN_SILENT, False, False): BooleanSelector(),
             key(CONF_HAS_SCREEN, False, False): BooleanSelector(),
+            key(CONF_SELFVIEW, False, False): BooleanSelector(),
+            key(CONF_SELFVIEW_POSITION, False, SELFVIEW_BOTTOM_RIGHT): SelectSelector(
+                SelectSelectorConfig(
+                    options=SELFVIEW_POSITIONS,
+                    translation_key=CONF_SELFVIEW_POSITION,
+                    mode=SelectSelectorMode.LIST,
+                )
+            ),
+            key(CONF_SELFVIEW_RATIO, False, DEFAULT_SELFVIEW_RATIO): NumberSelector(
+                NumberSelectorConfig(min=0.1, max=0.8, step=0.01, mode=NumberSelectorMode.SLIDER)
+            ),
             key(CONF_QUICK_ACTION): EntitySelector(
                 EntitySelectorConfig(domain=list(QUICK_ACTION_SERVICES))
             ),

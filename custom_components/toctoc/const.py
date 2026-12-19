@@ -25,6 +25,21 @@ ANSWER_HA: Final = "ha"
 ANSWER_MEET: Final = "meet"
 CONF_RING_WHEN_SILENT: Final = "ring_when_silent"
 CONF_HAS_SCREEN: Final = "has_screen"
+# Self-view: show my own camera in a small picture-in-picture rectangle while I'm on the call.
+CONF_SELFVIEW: Final = "selfview"
+CONF_SELFVIEW_POSITION: Final = "selfview_position"
+SELFVIEW_BOTTOM_RIGHT: Final = "bas-droite"
+SELFVIEW_BOTTOM_LEFT: Final = "bas-gauche"
+SELFVIEW_TOP_RIGHT: Final = "haut-droite"
+SELFVIEW_TOP_LEFT: Final = "haut-gauche"
+SELFVIEW_POSITIONS: Final = [
+    SELFVIEW_BOTTOM_RIGHT,
+    SELFVIEW_BOTTOM_LEFT,
+    SELFVIEW_TOP_RIGHT,
+    SELFVIEW_TOP_LEFT,
+]
+CONF_SELFVIEW_RATIO: Final = "selfview_ratio"
+DEFAULT_SELFVIEW_RATIO: Final = 0.33
 CONF_QUICK_ACTION: Final = "quick_action"
 CONF_QUICK_ACTION_NAME: Final = "quick_action_name"
 CONF_REFRESH_IMAGE: Final = "refresh_image"

@@ -752,7 +752,7 @@ const VIEW_STYLE = `
   button:focus-visible { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 2px; }
   button.answer { color: #fff; background: var(--success-color, #43a047); }
   button.hangup { color: #fff; background: var(--error-color, #db4437); }
-  button.highlight { color: var(--card-background-color, #fff); background: var(--primary-text-color, #212121); }
+  button.highlight { color: #fff; background: var(--primary-color, #03a9f4); }
   button.attention { animation: blink 1s infinite; }
   button:disabled { opacity: 0.35; pointer-events: none; }
   button.answer.attention { animation: pulse 1.2s infinite; }
@@ -967,21 +967,21 @@ class TocTocView extends HTMLElement {
         this._button(
           speaker ? "Couper le son" : "Activer le son",
           speaker ? "mdi:volume-high" : "mdi:volume-off",
-          speaker ? "" : session.audioBlocked ? "highlight attention" : "highlight",
+          speaker ? "highlight" : session.audioBlocked ? "attention" : "",
           () => toctoc.toggleSpeaker()
         );
         if (info.screen) {
           this._button(
             session.camOn ? "Masquer ma caméra" : "Montrer ma caméra",
             session.camOn ? "mdi:video" : "mdi:video-off",
-            session.camOn ? "" : "highlight",
+            session.camOn ? "highlight" : "",
             () => toctoc.toggleCamera()
           );
         }
         this._button(
           session.micOn ? "Couper le micro" : "Ouvrir le micro",
           session.micOn ? "mdi:microphone" : "mdi:microphone-off",
-          session.micOn ? "" : "highlight",
+          session.micOn ? "highlight" : "",
           () => toctoc.toggleMic()
         );
       }
@@ -1019,7 +1019,7 @@ class TocTocView extends HTMLElement {
         this._button(
           speaker ? "Couper le son" : "Activer le son",
           speaker ? "mdi:volume-high" : "mdi:volume-off",
-          speaker ? "" : live && preview?.audioBlocked ? "highlight attention" : "highlight",
+          speaker ? "highlight" : live && preview?.audioBlocked ? "attention" : "",
           () => toctoc.togglePreviewSpeaker(info.id),
           !live
         );
@@ -1028,7 +1028,7 @@ class TocTocView extends HTMLElement {
           this._button(
             camOn ? "Masquer ma caméra" : "Montrer ma caméra",
             camOn ? "mdi:video" : "mdi:video-off",
-            camOn ? "" : "highlight",
+            camOn ? "highlight" : "",
             () => toctoc.togglePreviewCamera(info.id),
             !live
           );
@@ -1037,7 +1037,7 @@ class TocTocView extends HTMLElement {
         this._button(
           micOn ? "Couper le micro" : "Ouvrir le micro",
           micOn ? "mdi:microphone" : "mdi:microphone-off",
-          micOn ? "" : "highlight",
+          micOn ? "highlight" : "",
           () => toctoc.togglePreviewMic(info.id),
           !live
         );
@@ -1050,7 +1050,7 @@ class TocTocView extends HTMLElement {
         this._button(
           this._live ? "Masquer la vidéo" : "Voir la vidéo",
           this._live ? "mdi:cctv" : "mdi:cctv-off",
-          this._live ? "" : "highlight",
+          this._live ? "highlight" : "",
           () => {
             this._live = !this._live;
             this.render();

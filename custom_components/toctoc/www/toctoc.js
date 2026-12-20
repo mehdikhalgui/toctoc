@@ -539,7 +539,7 @@ class TocToc extends EventTarget {
       const info = this.intercoms.get(target.id);
       let tracking = isMobileDevice()
         ? info?.face_tracking_mobile ?? true
-        : info?.face_tracking_pc ?? false;
+        : info?.face_tracking_pc ?? true;
       let FaceCropProcessor;
       if (tracking) {
         try {
@@ -1282,7 +1282,7 @@ class TocTocView extends HTMLElement {
     const selfLost = selfOn && !!(session ? session.camLost : preview?.camLost);
     const selfTracking = selfVideo
       ? selfVideo.getProcessor?.()?.name === "toctoc-face-crop"
-      : isMobileDevice() ? info.face_tracking_mobile ?? true : info.face_tracking_pc ?? false;
+      : isMobileDevice() ? info.face_tracking_mobile ?? true : info.face_tracking_pc ?? true;
     this._showSelfView(
       selfOn,
       selfVideo,

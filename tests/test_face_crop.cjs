@@ -543,6 +543,7 @@ test("call and preview camera tracking respects each intercom's device options",
   app.intercoms = new Map([
     ["default", {}],
     ["other", { face_tracking_mobile: false, face_tracking_pc: true, face_tracking_debug: true }],
+    ["disabled", { face_tracking_pc: false }],
   ]);
   win.LivekitClient.createLocalVideoTrack = async () => ({
     setProcessor: async (processor) => events.push(["prepared", processor.debug]),
@@ -553,11 +554,11 @@ test("call and preview camera tracking respects each intercom's device options",
     setTrackEnabled: async () => { events.push(["raw"]); return { videoTrack: {} }; },
     publishTrack: async () => events.push(["published"]),
   } };
-  for (const [id, onPhone] of [["default", true], ["default", false], ["other", true], ["other", false]]) {
+  for (const [id, onPhone] of [["default", true], ["default", false], ["other", true], ["other", false], ["disabled", false]]) {
     mobile = onPhone;
     await app._enableCamera({ id, camWanted: true, lk: room }, room);
   }
-  assert.deepEqual(events, [["prepared", false], ["published"], ["raw"], ["raw"], ["prepared", true], ["published"]]);
+  assert.deepEqual(events, [["prepared", false], ["published"], ["prepared", false], ["published"], ["raw"], ["prepared", true], ["published"], ["raw"]]);
 
   let release;
   let ready;

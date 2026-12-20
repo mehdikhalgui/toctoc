@@ -296,7 +296,7 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
                 )
             ),
             key(CONF_FACE_TRACKING_MOBILE, False, True): BooleanSelector(),
-            key(CONF_FACE_TRACKING_PC, False, False): BooleanSelector(),
+            key(CONF_FACE_TRACKING_PC, False, True): BooleanSelector(),
             key(CONF_FACE_TRACKING_DEBUG, False, False): BooleanSelector(),
             key(CONF_QUICK_ACTION): EntitySelector(
                 EntitySelectorConfig(domain=list(QUICK_ACTION_SERVICES))

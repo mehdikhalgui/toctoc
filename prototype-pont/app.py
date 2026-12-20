@@ -29,7 +29,7 @@ def shared_secret():
         return secret
 
 
-async def announce(secret):
+async def announce(secret, livekit=None):
     socket = os.environ.get("SUPERVISOR_SOCKET")
     connector = aiohttp.UnixConnector(path=socket) if socket else None
     headers = {} if socket else {"Authorization": f"Bearer {os.environ['SUPERVISOR_TOKEN']}"}
@@ -39,6 +39,11 @@ async def announce(secret):
             response.raise_for_status()
             app = (await response.json())["data"]
         config = {"url": f"http://{app['hostname']}:{PORT}", "secret": secret}
+        if livekit is not None:
+            config["livekit"] = {
+                **livekit,
+                "url": f"ws://{app['hostname']}:7880",
+            }
         async with session.post(
             f"{base}/discovery", json={"service": "toctoc", "config": config}
         ) as response:
@@ -50,8 +55,6 @@ def main():
     secret = shared_secret()
     if not secret:
         raise ValueError("Le secret interne du pont est vide")
-    asyncio.run(announce(secret))
-    LOG.info("Pont enregistré auprès du Supervisor")
     os.environ["TOCTOC_PONT_SECRET"] = secret
     sys.argv = ["pont.py", "--serve", "--port", str(PORT)]
     pont.main()

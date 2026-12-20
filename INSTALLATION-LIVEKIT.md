@@ -1,5 +1,7 @@
 # Installer LiveKit dans un LXC Proxmox
 
+Ce guide décrit le mode **serveur externe**. L'application HA TocToc peut également héberger LiveKit : voir [le README](README.md#serveur-livekit-intégré). Le réseau Pangolin doit toujours acheminer séparément la signalisation et les médias.
+
 Ce guide décrit l'installation utilisée pour le projet interphone : LiveKit tourne dans un conteneur Debian séparé de Home Assistant, sur Proxmox. Pangolin donne accès au serveur depuis l'extérieur, sans ouvrir de port sur la Livebox.
 
 Le [script d'installation](scripts/livekit-lxc.sh) crée un **nouveau** conteneur. Il ne configure pas Pangolin ni Home Assistant.

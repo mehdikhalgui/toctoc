@@ -1,0 +1,10 @@
+configuration:
+  bridge_enabled:
+    name: Activer le pont intégré
+    description: Démarre le pont dans cette application. Redémarrer l'application après modification.
+  livekit_enabled:
+    name: Activer le serveur LiveKit intégré
+    description: Démarre LiveKit dans cette application. Redémarrer l'application après modification.
+  livekit_node_ip:
+    name: Adresse IPv4 annoncée par LiveKit
+    description: Adresse IPv4 que les clients utilisent pour les médias, par exemple celle du VPS Pangolin.

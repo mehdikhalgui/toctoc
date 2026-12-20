@@ -6,17 +6,19 @@
         "description": "Conference server used by the intercoms. The API key and secret are in the credentials generated when LiveKit was installed.",
         "data": {
           "livekit_url": "LiveKit URL",
+          "livekit_external": "Use an external LiveKit server",
           "api_key": "API key",
           "api_secret": "API secret",
-          "bridge_developer": "Bridge developer mode",
+          "bridge_developer": "Use an external developer bridge",
           "bridge_url": "Developer bridge URL",
           "bridge_secret": "Developer bridge secret"
         },
         "data_description": {
           "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "livekit_external": "Off: use the TocToc app's server and automatic credentials. On: enter the external server's API key and secret.",
           "api_key": "LiveKit API key, used by Home Assistant to create calls.",
           "api_secret": "Secret matching the API key.",
-          "bridge_developer": "Off: use the Pont TocToc app on HA. On: use a bridge on another computer. Stop the other bridge manually before switching.",
+          "bridge_developer": "Off: use the TocToc app's bridge. On: use a developer bridge on another computer. Stop the other bridge manually before switching.",
           "bridge_url": "Developer bridge address, for example http://192.168.1.10:8790. Retained when developer mode is off.",
           "bridge_secret": "Secret shared with the developer bridge. Retained when developer mode is off."
         }
@@ -25,17 +27,19 @@
         "title": "LiveKit server",
         "data": {
           "livekit_url": "LiveKit URL",
+          "livekit_external": "Use an external LiveKit server",
           "api_key": "API key",
           "api_secret": "API secret",
-          "bridge_developer": "Bridge developer mode",
+          "bridge_developer": "Use an external developer bridge",
           "bridge_url": "Developer bridge URL",
           "bridge_secret": "Developer bridge secret"
         },
         "data_description": {
           "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "livekit_external": "Off: use the TocToc app's server. On: use an external server. External credentials are retained for switching back.",
           "api_key": "LiveKit API key, used by Home Assistant to create calls.",
           "api_secret": "Secret matching the API key.",
-          "bridge_developer": "Off: use the Pont TocToc app on HA. On: use a bridge on another computer. Stop the other bridge manually before switching.",
+          "bridge_developer": "Off: use the TocToc app's bridge. On: use a developer bridge on another computer. Stop the other bridge manually before switching.",
           "bridge_url": "Developer bridge address, for example http://192.168.1.10:8790. Retained when developer mode is off.",
           "bridge_secret": "Secret shared with the developer bridge. Retained when developer mode is off."
         }
@@ -45,6 +49,7 @@
       "cannot_connect": "Cannot reach the LiveKit server.",
       "invalid_auth": "LiveKit rejected the API key or secret.",
       "invalid_url": "The URL must start with wss:// or ws://.",
+      "livekit_credentials_required": "A key and secret are required for an external server.",
       "bridge_secret_required": "A secret is required in developer mode.",
       "bridge_url_required": "An HTTP or HTTPS URL is required in developer mode."
     },

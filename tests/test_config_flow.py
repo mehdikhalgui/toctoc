@@ -1,6 +1,6 @@
 """Tests of the configuration forms."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -19,6 +19,8 @@ from custom_components.toctoc.const import (
     CONF_BRIDGE_URL,
     CONF_GO2RTC_URL,
     CONF_LIVEKIT_URL,
+    CONF_LIVEKIT_EXTERNAL,
+    CONF_LIVEKIT_INTEGRATED,
     CONF_QUICK_ACTION,
     CONF_QUICK_ACTION_NAME,
     CONF_SELFVIEW_RATIO,
@@ -102,18 +104,114 @@ async def test_server_created_after_livekit_accepts_credentials(
 ) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {**SERVER, CONF_LIVEKIT_URL: "wss://livekit.example/"}
+        result["flow_id"], {**SERVER, CONF_LIVEKIT_URL: "wss://livekit.example/", CONF_LIVEKIT_EXTERNAL: True}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_LIVEKIT_URL] == "wss://livekit.example"
     livekit["list_rooms"].assert_awaited_once()
 
 
+async def test_new_server_defaults_to_integrated_services(
+    hass: HomeAssistant, livekit: dict[str, AsyncMock]
+) -> None:
+    credentials = ("ws://local-toctoc-pont:7880", "internal-key", "internal-secret-at-least-32-characters")
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    values = flow["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
+    assert values[CONF_LIVEKIT_EXTERNAL] is False
+    assert values[CONF_BRIDGE_DEVELOPER] is False
+    with patch("custom_components.toctoc.config_flow.async_integrated_credentials", AsyncMock(return_value=credentials)):
+        result = await hass.config_entries.flow.async_configure(flow["flow_id"], values)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_LIVEKIT_INTEGRATED] is True
+    assert CONF_LIVEKIT_EXTERNAL not in result["data"]
+    assert (await (await async_get_bridge_settings(hass)).async_load())[CONF_BRIDGE_DEVELOPER] is False
+
+
+async def test_reconfigure_displays_existing_modes(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    values = flow["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
+    assert values[CONF_LIVEKIT_EXTERNAL] is True
+    assert values[CONF_BRIDGE_DEVELOPER] is False
+    hass.config_entries.flow.async_abort(flow["flow_id"])
+
+    settings = await async_get_bridge_settings(hass)
+    await settings.async_save({**await settings.async_load(), CONF_BRIDGE_DEVELOPER: True})
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    values = flow["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
+    assert values[CONF_BRIDGE_DEVELOPER] is True
+
+
+async def test_validation_error_preserves_selected_external_modes(hass: HomeAssistant) -> None:
+    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"],
+        {
+            **SERVER,
+            CONF_LIVEKIT_EXTERNAL: True,
+            CONF_BRIDGE_DEVELOPER: True,
+            CONF_BRIDGE_URL: "",
+        },
+    )
+    assert result["errors"] == {CONF_BRIDGE_URL: "bridge_url_required"}
+    values = result["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
+    assert values[CONF_LIVEKIT_EXTERNAL] is True
+    assert values[CONF_BRIDGE_DEVELOPER] is True
+
+
+async def test_switch_to_integrated_livekit_preserves_entry_and_external_credentials(
+    hass: HomeAssistant, entry: MockConfigEntry, livekit: dict[str, AsyncMock]
+) -> None:
+    credentials = ("ws://local-toctoc-pont:7880", "internal-key", "internal-secret-at-least-32-characters")
+    before_id = entry.entry_id
+    with (
+        patch("custom_components.toctoc.config_flow.async_integrated_credentials", AsyncMock(return_value=credentials)),
+        patch("custom_components.toctoc.async_integrated_credentials", AsyncMock(return_value=credentials)),
+    ):
+        flow = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"],
+            {
+                CONF_LIVEKIT_URL: "wss://new.example",
+                CONF_LIVEKIT_EXTERNAL: False,
+            },
+        )
+        assert result["type"] is FlowResultType.ABORT
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.entry_id == before_id
+        assert "porte" in entry.subentries
+        assert entry.unique_id == "wss://new.example"
+        assert entry.data["api_key"] == SERVER["api_key"]
+        assert entry.data["api_secret"] == SERVER["api_secret"]
+        assert entry.runtime_data.livekit.internal_url == credentials[0]
+        assert entry.runtime_data.livekit.api_key == credentials[1]
+        flow = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        values = flow["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
+        assert values[CONF_LIVEKIT_EXTERNAL] is False
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL], CONF_LIVEKIT_EXTERNAL: True}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.runtime_data.livekit.api_key == SERVER["api_key"]
+        assert entry.runtime_data.livekit.internal_url is None
+        assert "porte" in entry.subentries
+
+
 @pytest.mark.parametrize(
     ("error", "user_input", "expected"),
     [
-        (LiveKitAuthError(), SERVER, {"base": "invalid_auth"}),
-        (LiveKitError(), SERVER, {"base": "cannot_connect"}),
+        (LiveKitAuthError(), {**SERVER, CONF_LIVEKIT_EXTERNAL: True}, {"base": "invalid_auth"}),
+        (LiveKitError(), {**SERVER, CONF_LIVEKIT_EXTERNAL: True}, {"base": "cannot_connect"}),
         (None, {**SERVER, CONF_LIVEKIT_URL: "https://livekit.example"}, {CONF_LIVEKIT_URL: "invalid_url"}),
         (None, {**{k: v for k, v in SERVER.items() if k != "bridge_secret"}, CONF_BRIDGE_DEVELOPER: True}, {"bridge_secret": "bridge_secret_required"}),
         (None, {**SERVER, CONF_BRIDGE_DEVELOPER: True, CONF_BRIDGE_URL: ""}, {CONF_BRIDGE_URL: "bridge_url_required"}),

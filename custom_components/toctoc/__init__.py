@@ -23,7 +23,7 @@ from homeassistant.core import (
     SupportsResponse,
     callback,
 )
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
@@ -45,6 +45,7 @@ from .const import (
     CONF_BRIDGE_SECRET,
     CONF_BRIDGE_URL,
     CONF_LIVEKIT_URL,
+    CONF_LIVEKIT_INTEGRATED,
     DOMAIN,
     NOTIFICATION_ACTION_EVENT,
     SIGNAL_UPDATE,
@@ -52,7 +53,7 @@ from .const import (
 )
 from .frontend import async_register_frontend
 from .intercom import Intercom
-from .livekit import LiveKitClient
+from .livekit import LiveKitClient, LiveKitError, async_integrated_credentials
 
 PLATFORMS = [Platform.BUTTON, Platform.EVENT, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -228,11 +229,16 @@ def ws_subscribe(
 async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bool:
     """Set up the LiveKit server and its intercoms."""
     session = async_get_clientsession(hass)
+    internal_url = None
+    if entry.data.get(CONF_LIVEKIT_INTEGRATED, False):
+        try:
+            internal_url, api_key, api_secret = await async_integrated_credentials(hass)
+        except LiveKitError as err:
+            raise ConfigEntryNotReady(str(err)) from err
+    else:
+        api_key, api_secret = entry.data[CONF_API_KEY], entry.data[CONF_API_SECRET]
     livekit = LiveKitClient(
-        session,
-        entry.data[CONF_LIVEKIT_URL],
-        entry.data[CONF_API_KEY],
-        entry.data[CONF_API_SECRET],
+        session, entry.data[CONF_LIVEKIT_URL], api_key, api_secret, internal_url=internal_url
     )
     settings = await (await async_get_bridge_settings(hass)).async_load()
     bridge = (

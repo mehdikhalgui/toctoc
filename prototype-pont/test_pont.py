@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import web
 
 import app
+import manager
 
 from pont import (
     START_CODE, SUBSCRIBER_QUEUE, HideLibwebrtc, MixerTrack, SAMPLES, SummarizeDecodeErrors, VideoFeed, VideoInit,
@@ -98,6 +99,50 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as directory, patch.object(app, "DATA", Path(directory)):
             self.assertTrue(app.shared_secret())
             self.assertEqual(app.shared_secret(), app.shared_secret())
+
+    def test_livekit_credentials_and_configuration_survive_restart(self):
+        with TemporaryDirectory() as directory:
+            data = Path(directory)
+            settings = data / "options.json"
+            runtime = data / "livekit.json"
+            settings.write_text(json.dumps({
+                "bridge_enabled": True, "livekit_enabled": True, "livekit_node_ip": "203.0.113.1"
+            }), encoding="utf-8")
+            with (
+                patch.object(app, "DATA", data),
+                patch.object(manager, "DATA", data),
+                patch.object(manager, "OPTIONS", settings),
+                patch.object(manager, "RUNTIME_CONFIG", runtime),
+            ):
+                manager.prepare()
+                first = manager.credentials()
+                manager.prepare()
+                self.assertEqual(manager.credentials(), first)
+                config = json.loads(runtime.read_text(encoding="utf-8"))
+                self.assertEqual(config["rtc"]["node_ip"], "203.0.113.1")
+                self.assertEqual(config["keys"], {first["api_key"]: first["api_secret"]})
+
+    def test_livekit_requires_a_valid_advertised_address(self):
+        with TemporaryDirectory() as directory:
+            data = Path(directory)
+            settings = data / "options.json"
+            settings.write_text(json.dumps({
+                "bridge_enabled": True, "livekit_enabled": True, "livekit_node_ip": ""
+            }), encoding="utf-8")
+            with patch.object(app, "DATA", data), patch.object(manager, "OPTIONS", settings):
+                with self.assertRaises(ValueError):
+                    manager.prepare()
+
+    async def test_health_checks_only_enabled_services(self):
+        request = SimpleNamespace(app={"settings": {"bridge_enabled": False, "livekit_enabled": False}})
+        with patch.object(manager.asyncio, "open_connection", side_effect=OSError("down")) as connect:
+            response = await manager.health(request)
+            self.assertEqual(response.status, 200)
+            connect.assert_not_called()
+            request.app["settings"]["livekit_enabled"] = True
+            with self.assertRaises(web.HTTPServiceUnavailable):
+                await manager.health(request)
+            connect.assert_called_once_with("127.0.0.1", 7880)
 
 
 class Mp4Tests(unittest.TestCase):

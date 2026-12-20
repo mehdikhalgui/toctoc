@@ -6,7 +6,10 @@ import time
 from typing import Any
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
+from homeassistant.core import HomeAssistant
 import jwt
+
+from .bridge import BridgeError, async_app_discoveries
 
 API_TIMEOUT = ClientTimeout(total=10)
 
@@ -17,6 +20,29 @@ class LiveKitError(Exception):
 
 class LiveKitAuthError(LiveKitError):
     """LiveKit rejected the API key or secret."""
+
+
+async def async_integrated_credentials(hass: HomeAssistant) -> tuple[str, str, str]:
+    """Resolve the enabled app server and its credentials through Supervisor."""
+    try:
+        discoveries = await async_app_discoveries(hass)
+    except BridgeError as err:
+        raise LiveKitError(str(err)) from err
+    configs: set[tuple[str, str, str]] = set()
+    for discovery in discoveries:
+        info = discovery.config.get("livekit")
+        if info is None:
+            continue
+        if not isinstance(info, dict):
+            raise LiveKitError("Configuration LiveKit interne invalide")
+        url, key, secret = info.get("url"), info.get("api_key"), info.get("api_secret")
+        expected = f"ws://{discovery.addon.replace('_', '-')}:7880"
+        if url != expected or not isinstance(key, str) or not key or not isinstance(secret, str) or not secret:
+            raise LiveKitError("Configuration LiveKit interne invalide")
+        configs.add((url, key, secret))
+    if len(configs) != 1:
+        raise LiveKitError("Serveur LiveKit intégré absent ou découverte ambiguë")
+    return configs.pop()
 
 
 def create_token(
@@ -55,12 +81,14 @@ class LiveKitClient:
     """Access a LiveKit server with the integration's API credentials."""
 
     def __init__(
-        self, session: ClientSession, url: str, api_key: str, api_secret: str
+        self, session: ClientSession, url: str, api_key: str, api_secret: str,
+        *, internal_url: str | None = None,
     ) -> None:
         self.session = session
         self.url = url
         self.api_key = api_key
         self.api_secret = api_secret
+        self.internal_url = internal_url
 
     def token(
         self,
@@ -99,7 +127,7 @@ class LiveKitClient:
         token = create_token(self.api_key, self.api_secret, "toctoc-ha", video, 60)
         try:
             async with self.session.post(
-                f"{api_url(self.url)}/twirp/livekit.RoomService/{method}",
+                f"{api_url(self.internal_url or self.url)}/twirp/livekit.RoomService/{method}",
                 json=body,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=API_TIMEOUT,

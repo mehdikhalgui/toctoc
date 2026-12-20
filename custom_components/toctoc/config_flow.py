@@ -52,6 +52,8 @@ from .const import (
     CONF_GO2RTC_URL,
     CONF_HAS_SCREEN,
     CONF_LIVEKIT_URL,
+    CONF_LIVEKIT_EXTERNAL,
+    CONF_LIVEKIT_INTEGRATED,
     CONF_NOTIFY_DEVICES,
     CONF_NOTIFY_PERSONS,
     CONF_QUICK_ACTION,
@@ -76,13 +78,13 @@ from .const import (
     SUBENTRY_INTERCOM,
 )
 from .bridge_settings import async_get_bridge_settings
-from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError
+from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError, async_integrated_credentials
 
 URL = TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
 PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
-def _server_schema(defaults: dict[str, Any]) -> vol.Schema:
+def _server_schema(defaults: dict[str, Any], *, new_install: bool = False) -> vol.Schema:
     def key(name: str, required: bool = True) -> vol.Marker:
         marker = vol.Required if required else vol.Optional
         if name in defaults:
@@ -92,8 +94,12 @@ def _server_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             key(CONF_LIVEKIT_URL): URL,
-            key(CONF_API_KEY): TextSelector(),
-            key(CONF_API_SECRET): PASSWORD,
+            vol.Optional(
+                CONF_LIVEKIT_EXTERNAL,
+                default=defaults.get(CONF_LIVEKIT_EXTERNAL, not defaults.get(CONF_LIVEKIT_INTEGRATED, new_install)),
+            ): BooleanSelector(),
+            key(CONF_API_KEY, False): TextSelector(),
+            key(CONF_API_SECRET, False): PASSWORD,
             vol.Optional(CONF_BRIDGE_DEVELOPER, default=defaults.get(CONF_BRIDGE_DEVELOPER, False)): BooleanSelector(),
             key(CONF_BRIDGE_URL, False): URL,
             key(CONF_BRIDGE_SECRET, False): PASSWORD,
@@ -130,13 +136,19 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
                 return {CONF_BRIDGE_URL: "bridge_url_required"}
             if not user_input.get(CONF_BRIDGE_SECRET):
                 return {CONF_BRIDGE_SECRET: "bridge_secret_required"}
-        client = LiveKitClient(
-            async_get_clientsession(self.hass),
-            url,
-            user_input[CONF_API_KEY],
-            user_input[CONF_API_SECRET],
-        )
         try:
+            internal_url = None
+            if user_input.get(CONF_LIVEKIT_INTEGRATED, False):
+                internal_url, api_key, api_secret = await async_integrated_credentials(self.hass)
+            else:
+                api_key = user_input.get(CONF_API_KEY, "")
+                api_secret = user_input.get(CONF_API_SECRET, "")
+                if not api_key or not api_secret:
+                    return {"base": "livekit_credentials_required"}
+            client = LiveKitClient(
+                async_get_clientsession(self.hass), url, api_key, api_secret,
+                internal_url=internal_url,
+            )
             await client.list_rooms()
         except LiveKitAuthError:
             return {"base": "invalid_auth"}
@@ -147,7 +159,7 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _bridge_input(self, user_input: dict[str, Any]) -> dict[str, Any]:
         settings = await async_get_bridge_settings(self.hass)
         current = await settings.async_load()
-        developer = user_input.get(CONF_BRIDGE_DEVELOPER, False)
+        developer = user_input.get(CONF_BRIDGE_DEVELOPER, current[CONF_BRIDGE_DEVELOPER])
         url = user_input.get(CONF_BRIDGE_URL, current[CONF_BRIDGE_URL])
         secret = user_input.get(CONF_BRIDGE_SECRET, current[CONF_BRIDGE_SECRET])
         if not developer:
@@ -180,6 +192,7 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
         settings = await async_get_bridge_settings(self.hass)
         defaults = await settings.async_load()
         if user_input is not None:
+            user_input[CONF_LIVEKIT_INTEGRATED] = not user_input.get(CONF_LIVEKIT_EXTERNAL, False)
             bridge = await self._bridge_input(user_input)
             user_input.update(bridge)
             errors = await self._validate(user_input)
@@ -187,10 +200,10 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
                 self._abort_if_unique_id_configured()
                 await self._save_bridge(bridge)
-                data = {k: v for k, v in user_input.items() if k not in bridge}
+                data = {k: v for k, v in user_input.items() if k not in bridge and k != CONF_LIVEKIT_EXTERNAL}
                 return self.async_create_entry(title="TocToc", data=data)
         return self.async_show_form(
-            step_id="user", data_schema=_server_schema(user_input or defaults), errors=errors
+            step_id="user", data_schema=_server_schema(user_input or defaults, new_install=True), errors=errors
         )
 
     async def async_step_reconfigure(
@@ -202,16 +215,25 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
         settings = await async_get_bridge_settings(self.hass)
         defaults = {**entry.data, **await settings.async_load()}
         if user_input is not None:
+            user_input[CONF_LIVEKIT_INTEGRATED] = not user_input.get(
+                CONF_LIVEKIT_EXTERNAL, not entry.data.get(CONF_LIVEKIT_INTEGRATED, False)
+            )
             bridge = await self._bridge_input(user_input)
             user_input.update(bridge)
+            for key in (CONF_API_KEY, CONF_API_SECRET):
+                if not user_input.get(key):
+                    user_input[key] = entry.data.get(key, "")
             errors = await self._validate(user_input)
             if not errors:
-                await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
-                self._abort_if_unique_id_mismatch(reason="wrong_server")
+                existing = await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
+                if existing and existing.entry_id != entry.entry_id:
+                    return self.async_abort(reason="already_configured")
                 bridge_changed = await self._save_bridge(bridge, exclude=entry.entry_id)
-                data = {k: v for k, v in user_input.items() if k not in bridge}
+                data = {k: v for k, v in user_input.items() if k not in bridge and k != CONF_LIVEKIT_EXTERNAL}
                 changed = data != entry.data
-                self.hass.config_entries.async_update_entry(entry, data=data)
+                self.hass.config_entries.async_update_entry(
+                    entry, data=data, unique_id=user_input[CONF_LIVEKIT_URL]
+                )
                 if bridge_changed and not changed:
                     self.hass.config_entries.async_schedule_reload(entry.entry_id)
                 return self.async_abort(reason="reconfigure_successful")

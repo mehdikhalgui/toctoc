@@ -1,6 +1,6 @@
 # Pont sonnette–LiveKit
 
-Ce programme est utilisé par l'application **Pont TocToc** sur HA et peut être lancé sur le PC en mode développeur. Il rejoint une salle LiveKit comme participant et relie :
+Ce programme est utilisé par l'application **TocToc** sur HA et peut être lancé sur le PC en mode développeur. Il rejoint une salle LiveKit comme participant et relie :
 
 - la vidéo de `sonnette_sub` et l'audio de `sonnette` dans Frigate/go2rtc vers la salle ;
 - les pistes audio des participants, mélangées par le programme, vers le canal de parole de `sonnette_brut`.
@@ -124,14 +124,14 @@ Retirer les jetons, secrets et informations sensibles avant de partager un journ
 
 ## Mode service pour l'intégration TocToc
 
-Arrêter d'abord l'application Pont TocToc sur HA et activer le mode développeur de l'intégration. Avec `--dev`, le pont attend les appels envoyés par Home Assistant ([README](../README.md)) et rejoint chaque salle avec un jeton créé par HA.
+Désactiver d'abord le pont intégré dans les options de l'application TocToc et redémarrer l'application, puis activer **Utiliser un pont développeur externe** dans la reconfiguration de l'intégration. Le serveur LiveKit intégré peut rester activé. Avec `--dev`, le pont attend les appels envoyés par Home Assistant ([README](../README.md)) et rejoint chaque salle avec un jeton créé par HA.
 
 ```powershell
 $env:TOCTOC_PONT_SECRET = "<secret partagé avec HA>"
 .\.venv\Scripts\python.exe .\pont.py --dev
 ```
 
-Sans la variable, le secret est demandé à l'invite avec une saisie masquée. Choisir un secret long et aléatoire, et saisir le même dans la configuration développeur de TocToc (URL `http://<IP du PC>:8790`). Le port se change avec `--port`. `--serve` reste un alias. Pour revenir au pont HA, arrêter le script, désactiver le mode développeur et démarrer l'application.
+Sans la variable, le secret est demandé à l'invite avec une saisie masquée. Choisir un secret long et aléatoire, et saisir le même dans la configuration développeur de TocToc (URL `http://<IP du PC>:8790`). Le port se change avec `--port`. `--serve` reste un alias. Pour revenir au pont HA, arrêter le script, réactiver le pont dans l'application, redémarrer celle-ci et désactiver **Utiliser un pont développeur externe** dans l'intégration.
 
 HA doit pouvoir joindre le PC : autoriser le port 8790 en entrée dans le pare-feu Windows (PowerShell administrateur), sur le réseau privé uniquement :
 

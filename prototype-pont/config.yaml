@@ -1,15 +1,28 @@
-name: Pont TocToc
+name: TocToc
 slug: toctoc_pont
-version: "0.7.0"
-description: Pont audio et video entre les interphones TocToc et LiveKit
+version: "0.8.1"
+description: Pont audio et video et serveur LiveKit pour TocToc
 url: https://github.com/mehdikhalgui/toctoc
 arch:
   - amd64
   - aarch64
 startup: services
 boot: auto
-init: true
+init: false
+timeout: 30
 supervisor_api_tcp: false
 discovery:
   - toctoc
-watchdog: "tcp://[HOST]:8790"
+options:
+  bridge_enabled: true
+  livekit_enabled: false
+  livekit_node_ip: ""
+schema:
+  bridge_enabled: bool
+  livekit_enabled: bool
+  livekit_node_ip: str
+ports:
+  7880/tcp: 7880
+  7881/tcp: 7881
+  7882/udp: 7882
+watchdog: "http://[HOST]:8791/health"

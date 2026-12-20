@@ -18,7 +18,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 
-from custom_components.toctoc.bridge import BridgeError
+from custom_components.toctoc.bridge import BridgeClient, BridgeError
 from custom_components.toctoc.const import (
     BRIDGE_IDENTITY,
     DOMAIN,
@@ -143,6 +143,18 @@ def ready(left: int = 3500, call: str | None = None) -> dict:
         "salle": {"nom": ROOM, "etat": "connecte", "erreur": None, "jeton_restant": left},
         "appel": call,
     }
+
+
+async def test_integrated_livekit_uses_internal_url_only_for_local_bridge(
+    entry: MockConfigEntry, bridge: dict[str, AsyncMock]
+) -> None:
+    intercom = entry.runtime_data.intercoms["porte"]
+    intercom.livekit.internal_url = "ws://local-toctoc-pont:7880"
+    await intercom._async_configure()
+    assert bridge["configure"].await_args.args[1]["livekit_url"] == "ws://local-toctoc-pont:7880"
+    intercom.bridge = BridgeClient(intercom.bridge.session, "http://developer:8790", "secret")
+    await intercom._async_configure()
+    assert bridge["configure"].await_args.args[1]["livekit_url"] == SERVER["livekit_url"]
 
 
 async def test_bridge_stays_in_permanent_room(

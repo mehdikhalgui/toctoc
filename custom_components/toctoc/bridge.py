@@ -19,6 +19,23 @@ class BridgeError(Exception):
         self.status = status
 
 
+async def async_app_discoveries(hass: HomeAssistant) -> list:
+    """Get discovery messages from the TocToc app."""
+    if "hassio" not in hass.config.components:
+        raise BridgeError("Application TocToc indisponible : Supervisor absent")
+    from aiohasupervisor import SupervisorError
+    from homeassistant.components.hassio.handler import get_supervisor_client
+
+    try:
+        discoveries = await get_supervisor_client(hass).discovery.list()
+    except SupervisorError as err:
+        raise BridgeError(f"Découverte de l'application impossible : {err}") from err
+    return [
+        discovery for discovery in discoveries
+        if discovery.service == "toctoc" and discovery.addon.endswith("_toctoc_pont")
+    ]
+
+
 class BridgeClient:
     """Keep each intercom's room and video in the bridge, and open its audio during calls."""
 
@@ -84,19 +101,8 @@ class LocalBridgeClient(BridgeClient):
     async def _request(
         self, method: str, path: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        if "hassio" not in self.hass.config.components:
-            raise BridgeError("Application pont indisponible : Supervisor absent")
-        from aiohasupervisor import SupervisorError
-        from homeassistant.components.hassio.handler import get_supervisor_client
-
-        try:
-            discoveries = await get_supervisor_client(self.hass).discovery.list()
-        except SupervisorError as err:
-            raise BridgeError(f"Découverte du pont impossible : {err}") from err
         configs: set[tuple[str, str]] = set()
-        for discovery in discoveries:
-            if discovery.service != "toctoc" or not discovery.addon.endswith("_toctoc_pont"):
-                continue
+        for discovery in await async_app_discoveries(self.hass):
             url, secret = discovery.config.get("url"), discovery.config.get("secret")
             expected = f"http://{discovery.addon.replace('_', '-')}:8790"
             if url != expected or not isinstance(secret, str) or not secret:

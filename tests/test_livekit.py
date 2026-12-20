@@ -45,3 +45,17 @@ async def test_client_maps_http_responses(
     with pytest.raises(LiveKitAuthError):
         await client.list_rooms()
     await session.close()
+
+
+async def test_integrated_server_uses_internal_api_url(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    session = aioclient_mock.create_session(hass.loop)
+    client = LiveKitClient(
+        session, "wss://public.example", "key", "secret-long-enough-for-this-test-case",
+        internal_url="ws://local-toctoc-pont:7880",
+    )
+    aioclient_mock.post("http://local-toctoc-pont:7880/twirp/livekit.RoomService/ListRooms", json={"rooms": []})
+    assert await client.list_rooms() == []
+    assert client.url == "wss://public.example"
+    await session.close()

@@ -5,6 +5,8 @@ from typing import Final
 DOMAIN: Final = "toctoc"
 
 CONF_LIVEKIT_URL: Final = "livekit_url"
+CONF_LIVEKIT_INTEGRATED: Final = "livekit_integrated"
+CONF_LIVEKIT_EXTERNAL: Final = "livekit_external"
 CONF_API_KEY: Final = "api_key"
 CONF_API_SECRET: Final = "api_secret"
 CONF_BRIDGE_DEVELOPER: Final = "bridge_developer"

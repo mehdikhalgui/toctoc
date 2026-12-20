@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from custom_components.toctoc.bridge import BridgeClient, BridgeError, LocalBridgeClient
+from custom_components.toctoc.livekit import LiveKitError, async_integrated_credentials
 
 
 async def test_internal_bridge_discovery(hass: HomeAssistant) -> None:
@@ -45,3 +46,18 @@ async def test_internal_bridge_rejects_missing_or_invalid_discovery(
         client = LocalBridgeClient(hass, async_get_clientsession(hass))
         with pytest.raises(BridgeError):
             await client.health()
+
+
+async def test_integrated_livekit_discovery_validates_app_address(hass: HomeAssistant) -> None:
+    hass.config.components.add("hassio")
+    discovery = SimpleNamespace(
+        service="toctoc",
+        addon="local_toctoc_pont",
+        config={"livekit": {"url": "ws://local-toctoc-pont:7880", "api_key": "key", "api_secret": "secret"}},
+    )
+    supervisor = SimpleNamespace(discovery=SimpleNamespace(list=AsyncMock(return_value=[discovery])))
+    with patch("homeassistant.components.hassio.handler.get_supervisor_client", return_value=supervisor):
+        assert await async_integrated_credentials(hass) == ("ws://local-toctoc-pont:7880", "key", "secret")
+        discovery.config["livekit"]["url"] = "ws://elsewhere:7880"
+        with pytest.raises(LiveKitError):
+            await async_integrated_credentials(hass)

@@ -1,0 +1,10 @@
+configuration:
+  bridge_enabled:
+    name: Enable the built-in bridge
+    description: Starts the bridge in this app. Restart the app after changing this option.
+  livekit_enabled:
+    name: Enable the built-in LiveKit server
+    description: Starts LiveKit in this app. Restart the app after changing this option.
+  livekit_node_ip:
+    name: LiveKit advertised IPv4 address
+    description: IPv4 address clients use for media, for example the Pangolin VPS address.

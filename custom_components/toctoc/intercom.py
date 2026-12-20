@@ -33,7 +33,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util, slugify
 
-from .bridge import BridgeClient, BridgeError
+from .bridge import BridgeClient, BridgeError, LocalBridgeClient
 from .capture import DATA_CAPTURES
 from .const import (
     ANSWER_MEET,
@@ -453,7 +453,11 @@ class Intercom:
         config: dict[str, Any] = {
             "go2rtc_url": self.config[CONF_GO2RTC_URL],
             "video_stream": self.config[CONF_VIDEO_STREAM],
-            "livekit_url": self.livekit.url,
+            "livekit_url": (
+                self.livekit.internal_url or self.livekit.url
+                if isinstance(self.bridge, LocalBridgeClient)
+                else self.livekit.url
+            ),
             "room": self.room,
             # Only in its own room, only camera and microphone, no data messages.
             "token": self.livekit.token(

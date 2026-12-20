@@ -2,6 +2,8 @@ import asyncio
 import base64
 import json
 import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from types import SimpleNamespace
@@ -9,6 +11,9 @@ from unittest.mock import patch
 
 import numpy as np
 from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
+
+import app
 
 from pont import (
     START_CODE, SUBSCRIBER_QUEUE, HideLibwebrtc, MixerTrack, SAMPLES, SummarizeDecodeErrors, VideoFeed, VideoInit,
@@ -56,6 +61,43 @@ def fragment(frames, decode_time=0):
     moof = build(0)
     moof = build(len(moof) + 8)
     return moof + box("mdat", *payloads)
+
+
+class AppTests(unittest.IsolatedAsyncioTestCase):
+    async def test_registers_and_reuses_internal_discovery(self):
+        requests = []
+        supervisor = web.Application()
+
+        async def info(request):
+            return web.json_response({"data": {"slug": "local_toctoc_pont", "hostname": "local-toctoc-pont"}})
+
+        async def create_discovery(request):
+            data = await request.json()
+            requests.append(data)
+            return web.json_response({"data": {"uuid": "id"}})
+
+        supervisor.router.add_get("/addons/self/info", info)
+        supervisor.router.add_post("/discovery", create_discovery)
+        server = TestServer(supervisor)
+        await server.start_server()
+        try:
+            with patch.object(app, "SUPERVISOR", str(server.make_url("/")).rstrip("/")), patch.dict(
+                app.os.environ, {"SUPERVISOR_TOKEN": "supervisor-token"}
+            ):
+                await app.announce("secret")
+                await app.announce("secret")
+            expected = {
+                "service": "toctoc",
+                "config": {"url": "http://local-toctoc-pont:8790", "secret": "secret"},
+            }
+            self.assertEqual(requests, [expected, expected])
+        finally:
+            await server.close()
+
+    def test_internal_secret_survives_restart(self):
+        with TemporaryDirectory() as directory, patch.object(app, "DATA", Path(directory)):
+            self.assertTrue(app.shared_secret())
+            self.assertEqual(app.shared_secret(), app.shared_secret())
 
 
 class Mp4Tests(unittest.TestCase):

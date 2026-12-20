@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
+from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigSubentryData
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
@@ -14,6 +14,9 @@ from custom_components.toctoc.const import (
     CONF_FACE_TRACKING_DEBUG,
     CONF_FACE_TRACKING_MOBILE,
     CONF_FACE_TRACKING_PC,
+    CONF_BRIDGE_DEVELOPER,
+    CONF_BRIDGE_SECRET,
+    CONF_BRIDGE_URL,
     CONF_GO2RTC_URL,
     CONF_LIVEKIT_URL,
     CONF_QUICK_ACTION,
@@ -26,6 +29,8 @@ from custom_components.toctoc.const import (
 )
 from custom_components.toctoc.livekit import LiveKitAuthError, LiveKitError
 from custom_components.toctoc.config_flow import _intercom_schema
+from custom_components.toctoc.bridge import BridgeClient, LocalBridgeClient
+from custom_components.toctoc.bridge_settings import BridgeSettings, async_get_bridge_settings
 
 from .conftest import INTERCOM, SERVER
 
@@ -110,7 +115,8 @@ async def test_server_created_after_livekit_accepts_credentials(
         (LiveKitAuthError(), SERVER, {"base": "invalid_auth"}),
         (LiveKitError(), SERVER, {"base": "cannot_connect"}),
         (None, {**SERVER, CONF_LIVEKIT_URL: "https://livekit.example"}, {CONF_LIVEKIT_URL: "invalid_url"}),
-        (None, {k: v for k, v in SERVER.items() if k != "bridge_secret"}, {"bridge_secret": "bridge_secret_required"}),
+        (None, {**{k: v for k, v in SERVER.items() if k != "bridge_secret"}, CONF_BRIDGE_DEVELOPER: True}, {"bridge_secret": "bridge_secret_required"}),
+        (None, {**SERVER, CONF_BRIDGE_DEVELOPER: True, CONF_BRIDGE_URL: ""}, {CONF_BRIDGE_URL: "bridge_url_required"}),
     ],
 )
 async def test_server_errors(
@@ -125,6 +131,98 @@ async def test_server_errors(
     result = await hass.config_entries.flow.async_configure(result["flow_id"], dict(user_input))
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == expected
+
+
+async def test_existing_bridge_is_saved_for_developer_mode(
+    hass: HomeAssistant, entry: MockConfigEntry, livekit: dict[str, AsyncMock]
+) -> None:
+    settings = await async_get_bridge_settings(hass)
+    assert await settings.async_load() == {
+        CONF_BRIDGE_DEVELOPER: False,
+        CONF_BRIDGE_URL: SERVER[CONF_BRIDGE_URL],
+        CONF_BRIDGE_SECRET: SERVER[CONF_BRIDGE_SECRET],
+    }
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {**SERVER, CONF_BRIDGE_DEVELOPER: False}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert CONF_BRIDGE_URL not in entry.data
+    assert await BridgeSettings(hass).async_load() == {
+        CONF_BRIDGE_DEVELOPER: False,
+        CONF_BRIDGE_URL: SERVER[CONF_BRIDGE_URL],
+        CONF_BRIDGE_SECRET: SERVER[CONF_BRIDGE_SECRET],
+    }
+    assert isinstance(entry.runtime_data.intercoms["porte"].bridge, LocalBridgeClient)
+
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {**SERVER, CONF_BRIDGE_DEVELOPER: True}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert type(entry.runtime_data.intercoms["porte"].bridge) is BridgeClient
+    assert entry.runtime_data.intercoms["porte"].bridge.url == SERVER[CONF_BRIDGE_URL]
+
+    flow = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"],
+        {
+            **{k: v for k, v in SERVER.items() if k not in (CONF_BRIDGE_URL, CONF_BRIDGE_SECRET)},
+            CONF_BRIDGE_DEVELOPER: False,
+            CONF_BRIDGE_URL: "",
+            CONF_BRIDGE_SECRET: "",
+        },
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert isinstance(entry.runtime_data.intercoms["porte"].bridge, LocalBridgeClient)
+    assert await settings.async_load() == {
+        CONF_BRIDGE_DEVELOPER: False,
+        CONF_BRIDGE_URL: SERVER[CONF_BRIDGE_URL],
+        CONF_BRIDGE_SECRET: SERVER[CONF_BRIDGE_SECRET],
+    }
+
+
+async def test_bridge_mode_applies_to_all_server_entries(
+    hass: HomeAssistant, entry: MockConfigEntry, livekit: dict[str, AsyncMock]
+) -> None:
+    second = MockConfigEntry(
+        domain=DOMAIN,
+        data={**SERVER, CONF_LIVEKIT_URL: "wss://another.example"},
+        unique_id="wss://another.example",
+        subentries_data=[
+            ConfigSubentryData(
+                data=INTERCOM,
+                subentry_id="portail",
+                subentry_type=SUBENTRY_INTERCOM,
+                title="Portail",
+                unique_id=None,
+            )
+        ],
+    )
+    second.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(second.entry_id)
+    try:
+        flow = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {**SERVER, CONF_BRIDGE_DEVELOPER: True}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert type(entry.runtime_data.intercoms["porte"].bridge) is BridgeClient
+        assert type(second.runtime_data.intercoms["portail"].bridge) is BridgeClient
+    finally:
+        await hass.config_entries.async_unload(second.entry_id)
 
 
 async def test_intercom_added_as_subentry_and_set_up(

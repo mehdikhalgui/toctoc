@@ -8,7 +8,7 @@ Le [script d'installation](scripts/livekit-lxc.sh) crée un **nouveau** conteneu
 
 LiveKit est **auto-hébergé** dans le LXC : un compte LiveKit Cloud n'est pas nécessaire pour les appels. À distance, les connexions passent par le VPS et le tunnel Pangolin/Newt existant. Le script n'installe pas Newt : il faut réutiliser le site Newt de la maison, à condition qu'il puisse joindre le LXC. Le client de test LiveKit Meet proposé plus loin est, lui, un site tiers.
 
-**Étape suivante après l'installation :** le [guide du prototype du pont sonnette–LiveKit](prototype-pont/README.md) explique son fonctionnement, sa préparation sur le PC, les trois jetons distincts et les tests avec la caméra. Le pont a été testé avec deux participants, dont un en 5G : voix simultanées et départ/retour fonctionnels, délai audio estimé à 0,5 seconde.
+**Étape suivante après l'installation :** le [guide du pont sonnette–LiveKit](prototype-pont/README.md) explique son fonctionnement, son lancement développeur sur PC, les jetons de test et les tests avec la caméra. Le pont a été testé avec deux participants, dont un en 5G : voix simultanées et départ/retour fonctionnels, délai audio estimé à 0,5 seconde.
 
 ## 1. Avant de commencer
 

@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import os
+import signal
 import struct
 import threading
 import time
@@ -1405,10 +1406,16 @@ async def serve(args):
         runner = web.AppRunner(create_app(secret, session))
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+        if os.name != "nt" and task is not None:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
         LOG.info("Service pont à l'écoute sur %s:%s : Ctrl+C pour arrêter", args.host, args.port)
         try:
             await asyncio.Event().wait()
         finally:
+            if os.name != "nt":
+                loop.remove_signal_handler(signal.SIGTERM)
             LOG.info("Arrêt du service pont en cours (au plus %s s)", SHUTDOWN_GRACE)
             force_exit_after(SHUTDOWN_WAIT)
             watchdog.cancel()
@@ -1427,7 +1434,7 @@ def main():
     parser.add_argument("--talk-stream", default="sonnette_brut")
     parser.add_argument("--livekit-url", default="wss://livekit.okyto.fr")
     parser.add_argument("--probe", action="store_true", help="tester uniquement la réception audio et vidéo")
-    parser.add_argument("--serve", action="store_true", help="attendre les appels envoyés par Home Assistant")
+    parser.add_argument("--serve", "--dev", dest="serve", action="store_true", help="attendre les appels envoyés par Home Assistant")
     parser.add_argument("--host", default="0.0.0.0", help="adresse d'écoute du mode --serve")
     parser.add_argument("--port", type=int, default=8790, help="port d'écoute du mode --serve")
     parser.add_argument("--logs-webrtc", action="store_true", help="afficher les messages internes de libwebrtc et chaque erreur de décodage vidéo")
@@ -1440,8 +1447,8 @@ def main():
         logging.getLogger("aiortc.rtcrtpreceiver").addFilter(SummarizeDecodeErrors())
     try:
         asyncio.run(serve(args) if args.serve else run(args))
-    except KeyboardInterrupt:
-        LOG.info("Ctrl+C détecté : arrêt du service pont demandé")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        LOG.info("Arrêt du service pont demandé")
     except TimeoutError:
         LOG.error("Délai dépassé en attendant la connexion ou les trames audio/vidéo")
         raise SystemExit(1)

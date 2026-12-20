@@ -1,0 +1,15 @@
+name: Pont TocToc
+slug: toctoc_pont
+version: "0.7.0"
+description: Pont audio et video entre les interphones TocToc et LiveKit
+url: https://github.com/mehdikhalgui/toctoc
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: true
+supervisor_api_tcp: false
+discovery:
+  - toctoc
+watchdog: "tcp://[HOST]:8790"

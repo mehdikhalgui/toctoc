@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 import voluptuous as vol
 
@@ -16,6 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DeviceSelector,
@@ -40,6 +42,7 @@ from .const import (
     CONF_API_KEY,
     CONF_API_SECRET,
     CONF_AUDIO_STREAM,
+    CONF_BRIDGE_DEVELOPER,
     CONF_BRIDGE_SECRET,
     CONF_BRIDGE_URL,
     CONF_CAMERA_ENTITY,
@@ -72,6 +75,7 @@ from .const import (
     SELFVIEW_POSITIONS,
     SUBENTRY_INTERCOM,
 )
+from .bridge_settings import async_get_bridge_settings
 from .livekit import LiveKitAuthError, LiveKitClient, LiveKitError
 
 URL = TextSelector(TextSelectorConfig(type=TextSelectorType.URL))
@@ -90,6 +94,7 @@ def _server_schema(defaults: dict[str, Any]) -> vol.Schema:
             key(CONF_LIVEKIT_URL): URL,
             key(CONF_API_KEY): TextSelector(),
             key(CONF_API_SECRET): PASSWORD,
+            vol.Optional(CONF_BRIDGE_DEVELOPER, default=defaults.get(CONF_BRIDGE_DEVELOPER, False)): BooleanSelector(),
             key(CONF_BRIDGE_URL, False): URL,
             key(CONF_BRIDGE_SECRET, False): PASSWORD,
         }
@@ -114,8 +119,17 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
         user_input[CONF_LIVEKIT_URL] = url
         if not url.startswith(("wss://", "ws://")):
             return {CONF_LIVEKIT_URL: "invalid_url"}
-        if user_input.get(CONF_BRIDGE_URL) and not user_input.get(CONF_BRIDGE_SECRET):
-            return {CONF_BRIDGE_SECRET: "bridge_secret_required"}
+        if user_input.get(CONF_BRIDGE_DEVELOPER):
+            bridge_url = user_input.get(CONF_BRIDGE_URL, "")
+            try:
+                parsed = urlsplit(bridge_url)
+                valid_url = parsed.scheme in ("http", "https") and bool(parsed.hostname)
+            except ValueError:
+                valid_url = False
+            if not valid_url:
+                return {CONF_BRIDGE_URL: "bridge_url_required"}
+            if not user_input.get(CONF_BRIDGE_SECRET):
+                return {CONF_BRIDGE_SECRET: "bridge_secret_required"}
         client = LiveKitClient(
             async_get_clientsession(self.hass),
             url,
@@ -130,19 +144,53 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
             return {"base": "cannot_connect"}
         return {}
 
+    async def _bridge_input(self, user_input: dict[str, Any]) -> dict[str, Any]:
+        settings = await async_get_bridge_settings(self.hass)
+        current = await settings.async_load()
+        developer = user_input.get(CONF_BRIDGE_DEVELOPER, False)
+        url = user_input.get(CONF_BRIDGE_URL, current[CONF_BRIDGE_URL])
+        secret = user_input.get(CONF_BRIDGE_SECRET, current[CONF_BRIDGE_SECRET])
+        if not developer:
+            url = url or current[CONF_BRIDGE_URL]
+            secret = secret or current[CONF_BRIDGE_SECRET]
+        return {
+            CONF_BRIDGE_DEVELOPER: developer,
+            CONF_BRIDGE_URL: url,
+            CONF_BRIDGE_SECRET: secret,
+        }
+
+    async def _save_bridge(self, bridge: dict[str, Any], exclude: str | None = None) -> bool:
+        settings = await async_get_bridge_settings(self.hass)
+        if not await settings.async_save(bridge):
+            return False
+        for entry in self.hass.config_entries.async_loaded_entries(DOMAIN):
+            if entry.entry_id != exclude:
+                await self.hass.config_entries.async_reload(entry.entry_id)
+        return True
+
+    async def async_step_hassio(self, discovery_info: HassioServiceInfo) -> ConfigFlowResult:
+        """The bridge app is consumed by existing server entries, not a new entry."""
+        return self.async_abort(reason="bridge_discovered")
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Ask for the LiveKit server and optional bridge service."""
         errors: dict[str, str] = {}
+        settings = await async_get_bridge_settings(self.hass)
+        defaults = await settings.async_load()
         if user_input is not None:
+            bridge = await self._bridge_input(user_input)
+            user_input.update(bridge)
             errors = await self._validate(user_input)
             if not errors:
                 await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(title="TocToc", data=user_input)
+                await self._save_bridge(bridge)
+                data = {k: v for k, v in user_input.items() if k not in bridge}
+                return self.async_create_entry(title="TocToc", data=data)
         return self.async_show_form(
-            step_id="user", data_schema=_server_schema(user_input or {}), errors=errors
+            step_id="user", data_schema=_server_schema(user_input or defaults), errors=errors
         )
 
     async def async_step_reconfigure(
@@ -151,15 +199,25 @@ class TocTocConfigFlow(ConfigFlow, domain=DOMAIN):
         """Change the server settings."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
+        settings = await async_get_bridge_settings(self.hass)
+        defaults = {**entry.data, **await settings.async_load()}
         if user_input is not None:
+            bridge = await self._bridge_input(user_input)
+            user_input.update(bridge)
             errors = await self._validate(user_input)
             if not errors:
                 await self.async_set_unique_id(user_input[CONF_LIVEKIT_URL])
                 self._abort_if_unique_id_mismatch(reason="wrong_server")
-                return self.async_update_reload_and_abort(entry, data=user_input)
+                bridge_changed = await self._save_bridge(bridge, exclude=entry.entry_id)
+                data = {k: v for k, v in user_input.items() if k not in bridge}
+                changed = data != entry.data
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                if bridge_changed and not changed:
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="reconfigure_successful")
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_server_schema(user_input or dict(entry.data)),
+            data_schema=_server_schema(user_input or defaults),
             errors=errors,
         )
 

@@ -3,12 +3,12 @@
   "name": "TocToc",
   "codeowners": ["@mehdikhalgui"],
   "config_flow": true,
-  "after_dependencies": ["camera", "frontend"],
+  "after_dependencies": ["camera", "frontend", "hassio"],
   "dependencies": ["http", "websocket_api"],
   "documentation": "https://github.com/mehdikhalgui/toctoc",
   "integration_type": "hub",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/mehdikhalgui/toctoc/issues",
   "requirements": [],
-  "version": "0.6.1"
+  "version": "0.7.0"
 }

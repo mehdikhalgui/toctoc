@@ -1,11 +1,11 @@
-# Prototype du pont sonnette–LiveKit
+# Pont sonnette–LiveKit
 
-Ce programme expérimental tourne sur le PC pendant les essais. Il rejoint une salle LiveKit comme participant et relie :
+Ce programme est utilisé par l'application **Pont TocToc** sur HA et peut être lancé sur le PC en mode développeur. Il rejoint une salle LiveKit comme participant et relie :
 
 - la vidéo de `sonnette_sub` et l'audio de `sonnette` dans Frigate/go2rtc vers la salle ;
 - les pistes audio des participants, mélangées par le programme, vers le canal de parole de `sonnette_brut`.
 
-Il ne modifie pas la configuration de Frigate ni celle de Home Assistant. Il n'est pas encore destiné à fonctionner en permanence : latence, qualité, écho, reconnexion et compatibilité avec d'autres équipements restent à valider. Pendant son exécution, le canal de parole de la sonnette peut être occupé ; arrêter le programme pour le libérer.
+Il ne modifie pas la configuration de Frigate. La latence, la qualité, l'écho et la compatibilité avec d'autres équipements restent à valider sur chaque installation. Pendant un appel, le canal de parole de la sonnette peut être occupé.
 
 > **Tests manuels confirmés les 13 et 14 décembre 2026 :** deux participants, dont un téléphone en 5G, voient la sonnette et communiquent avec la personne dehors. Les deux voix simultanées sont entendues à la sonnette ; le départ puis le retour d'un participant fonctionne. Le délai audio est estimé à environ 0,5 seconde, sans mesure instrumentée. Le niveau d'écho n'a pas été précisé.
 
@@ -39,6 +39,7 @@ Le micro et la webcam du PC ne sont pas utilisés par le script. S'ils sont acti
 | `--talk-stream` | `sonnette_brut` | Flux possédant le canal vers le haut-parleur |
 | `--livekit-url` | `wss://livekit.okyto.fr` | Adresse de signalisation LiveKit |
 | `--probe` | désactivé | Vérification de réception uniquement, sans jeton LiveKit ni canal de parole |
+| `--dev` | désactivé | Lance le service externe destiné à TocToc ; `--serve` reste un alias |
 | `--logs-webrtc` | désactivé | Affiche les messages internes de libwebrtc (STUN, SDP, codecs), masqués par défaut car très nombreux et presque toujours bénins. Affiche aussi chaque `failed to decode H264 frame` d'aiortc : par défaut, ces erreurs sont seulement comptées dans un résumé `Vidéo : N images illisibles ignorées` au plus une fois par minute. Une image incomplète (paquet perdu) est jetée et une image clé est redemandée : au pire, l'aperçu saccade brièvement |
 
 Le nom de la salle n'est pas un argument du script : il est contenu dans le jeton. L'URL LiveKit sert à établir la connexion ; les adresses utilisées ensuite pour les médias sont annoncées par le serveur. Utiliser une URL locale ne garantit donc pas que les médias contourneront le VPS.
@@ -123,14 +124,14 @@ Retirer les jetons, secrets et informations sensibles avant de partager un journ
 
 ## Mode service pour l'intégration TocToc
 
-Avec `--serve`, le pont n'utilise plus de jeton saisi : il attend les appels envoyés par l'intégration Home Assistant ([README](../README.md)) et rejoint chaque salle avec un jeton créé par HA.
+Arrêter d'abord l'application Pont TocToc sur HA et activer le mode développeur de l'intégration. Avec `--dev`, le pont attend les appels envoyés par Home Assistant ([README](../README.md)) et rejoint chaque salle avec un jeton créé par HA.
 
 ```powershell
 $env:TOCTOC_PONT_SECRET = "<secret partagé avec HA>"
-.\.venv\Scripts\python.exe .\pont.py --serve
+.\.venv\Scripts\python.exe .\pont.py --dev
 ```
 
-Sans la variable, le secret est demandé à l'invite. Choisir un secret long et aléatoire, et saisir le même dans la configuration TocToc (URL `http://<IP du PC>:8790`). Le port se change avec `--port`.
+Sans la variable, le secret est demandé à l'invite avec une saisie masquée. Choisir un secret long et aléatoire, et saisir le même dans la configuration développeur de TocToc (URL `http://<IP du PC>:8790`). Le port se change avec `--port`. `--serve` reste un alias. Pour revenir au pont HA, arrêter le script, désactiver le mode développeur et démarrer l'application.
 
 HA doit pouvoir joindre le PC : autoriser le port 8790 en entrée dans le pare-feu Windows (PowerShell administrateur), sur le réseau privé uniquement :
 
@@ -140,7 +141,7 @@ New-NetFirewallRule -DisplayName "TocToc pont" -Direction Inbound -Protocol TCP 
 
 | Requête (avec `Authorization: Bearer <secret>`) | Effet |
 |---|---|
-| `PUT /interphones/{id}` | Garde ouvert en permanence le flux vidéo (`go2rtc_url`, `video_stream`) et rejoint la salle permanente de l'interphone (`url`, `salle`, `jeton`), où la vidéo est publiée en continu. Répond 201 si la configuration change, 200 sinon ; `reconnecter: true` force une nouvelle connexion à la salle. Un nouveau jeton pour la même salle est simplement gardé pour la prochaine reconnexion |
+| `PUT /interphones/{id}` | Garde ouvert en permanence le flux vidéo (`go2rtc_url`, `video_stream`) et rejoint la salle permanente (`livekit_url`, `room`, `token`). Répond 201 si la configuration change, 200 sinon ; `reconnecter: true` force une nouvelle connexion. Un nouveau jeton pour la même salle est gardé pour la prochaine reconnexion |
 | `DELETE /interphones/{id}` | Quitte la salle permanente et ferme le flux vidéo |
 | `PUT /interphones/{id}/appel` | Début d'appel (`appel`, `audio_stream`, `talk_stream`) : ouvre l'écoute de la sonnette, la publie dans la salle et ouvre le canal de parole. 409 si l'interphone n'est pas configuré |
 | `DELETE /interphones/{id}/appel` | Fin d'appel : ferme les flux audio et libère le canal de parole ; le pont reste dans la salle |

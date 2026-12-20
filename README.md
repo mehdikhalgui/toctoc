@@ -2,7 +2,7 @@
 
 Intégration Home Assistant qui transforme une sonnette en interphone : un appui crée un appel LiveKit, le pont y fait entrer la sonnette (image, son et haut-parleur) et chaque utilisateur HA peut rejoindre l'appel avec un jeton temporaire.
 
-> **État : version 0.6.0, en test.** Le pont reste un prototype qui tourne sur le PC ([prototype-pont/README.md](prototype-pont/README.md)) ; HA lui envoie la configuration de chaque interphone, le pont rejoint la salle LiveKit permanente de l'interphone et y publie la vidéo en continu. HA vérifie toutes les 30 s qu'il y est encore. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
+> **État : version 0.7.0, en test.** Le pont est une application Home Assistant séparée ; le même programme peut aussi être lancé sur un PC en mode développeur ([guide du pont](prototype-pont/README.md)). HA lui envoie la configuration de chaque interphone et vérifie toutes les 30 s qu'il est dans sa salle LiveKit permanente. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement
 
@@ -23,13 +23,19 @@ Après un redémarrage de HA, l'interphone revient à l'état inactif.
 
 ## Installation
 
-Copier `custom_components/toctoc` dans `/config/custom_components/` de Home Assistant, puis redémarrer HA. Depuis le PC, avec la clé SSH ajoutée dans l'app **Terminal & SSH** :
+L'intégration et l'application sont deux installations distinctes. Sur Home Assistant OS :
+
+1. Installer l'application **Pont TocToc** depuis le dépôt d'applications TocToc, puis la démarrer. Activer au besoin **Démarrer au lancement** et **Watchdog**. L'application utilise une configuration interne générée automatiquement ; elle n'ouvre pas de port sur le réseau local.
+2. Copier `custom_components/toctoc` dans `/config/custom_components/` de Home Assistant, puis redémarrer HA. Depuis le PC, avec la clé SSH ajoutée dans l'app **Terminal & SSH** :
 
 ```powershell
-ssh root@192.168.1.201 "rm -rf /config/custom_components/toctoc"
 scp -r custom_components\toctoc root@192.168.1.201:/config/custom_components/
 ssh root@192.168.1.201 "ha core check && ha core restart"
 ```
+
+Pour développer une application locale sans publier le dépôt, copier `config.yaml`, `Dockerfile`, `requirements.txt`, `pont.py` et `app.py` du dossier `prototype-pont` dans `/local_apps/toctoc_pont/` sur HA, puis actualiser le magasin d'applications. L'installation construit l'image sur HA. Le journal et les commandes de l'application se trouvent sous **Paramètres → Applications → Pont TocToc**.
+
+Lors d'une mise à jour depuis une version utilisant le pont PC, arrêter d'abord celui-ci : le pont HA est sélectionné par défaut. L'ancienne adresse et son secret sont conservés comme réglages développeur.
 
 Au premier démarrage, TocToc télécharge automatiquement dans `www/vendor/mediapipe/` la bibliothèque de détection de visage (MediaPipe, pour le recadrage de la caméra) : elle n'est pas versionnée dans le dépôt (lib externe), ce qui demande un accès internet à ce moment-là seulement. Une fois téléchargée, elle est servie par HA comme le reste de l'interface, sans CDN. Si le téléchargement échoue (pas d'internet), seul le recadrage automatique du visage est désactivé, le reste de TocToc fonctionne normalement.
 
@@ -38,7 +44,7 @@ Au premier démarrage, TocToc télécharge automatiquement dans `www/vendor/medi
 1. **Paramètres → Appareils et services → Ajouter une intégration → TocToc.**
    - URL LiveKit : `wss://livekit.okyto.fr`.
    - Clé et secret API : dans `/root/livekit-credentials.txt` du LXC 103. TocToc vérifie l'accès avant d'enregistrer.
-   - URL du pont (facultatif) : par exemple `http://<IP du PC>:8790`, avec le même secret que `TOCTOC_PONT_SECRET`. Sans pont, l'appel a lieu sans la sonnette.
+   - **Mode développeur du pont** : désactivé par défaut ; l'application HA est utilisée automatiquement. L'activer seulement pour utiliser le pont sur PC et renseigner son URL et son secret. Ces réglages sont partagés par tous les interphones et conservés lorsque le mode est désactivé.
 2. Sur la carte TocToc, **Ajouter un interphone** :
    - nom, entité déclencheur (par exemple `binary_sensor.sonnette_visiteur`), caméra facultative (image des notifications et bouton « Voir la vidéo » au repos), délai sans réponse (5 à 300 s, 30 par défaut) ;
    - URL go2rtc `http://192.168.1.202:5000` et flux `sonnette_sub` (vidéo), `sonnette` (audio), `sonnette_brut` (parole). Si l'URL go2rtc est remplie, les trois flux sont obligatoires ;
@@ -51,6 +57,10 @@ Au premier démarrage, TocToc télécharge automatiquement dans `www/vendor/medi
    - **Rafraîchir l'image pendant la sonnerie** (désactivé par défaut, Android).
 
 Les deux niveaux se modifient ensuite avec **Reconfigurer**.
+
+### Basculer vers le pont PC
+
+Arrêter l'application **Pont TocToc** dans HA, activer le mode développeur dans **Reconfigurer**, puis lancer le pont PC avec `--dev` et le secret configuré. Pour revenir au pont HA, arrêter le script PC, désactiver le mode développeur et redémarrer l'application. Aucun basculement automatique n'est effectué si le pont sélectionné est indisponible. Arrêter un pont avant de démarrer l'autre ; le changement interrompt les appels en cours. Si HA redémarre pendant une session de développement, vérifier l'option **Démarrer au lancement** de l'application.
 
 ## Notifications
 

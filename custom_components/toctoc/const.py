@@ -7,6 +7,7 @@ DOMAIN: Final = "toctoc"
 CONF_LIVEKIT_URL: Final = "livekit_url"
 CONF_API_KEY: Final = "api_key"
 CONF_API_SECRET: Final = "api_secret"
+CONF_BRIDGE_DEVELOPER: Final = "bridge_developer"
 CONF_BRIDGE_URL: Final = "bridge_url"
 CONF_BRIDGE_SECRET: Final = "bridge_secret"
 

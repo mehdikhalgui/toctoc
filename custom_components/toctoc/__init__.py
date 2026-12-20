@@ -30,7 +30,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.typing import ConfigType
 
-from .bridge import BridgeClient, BridgeError
+from .bridge import BridgeClient, BridgeError, LocalBridgeClient
+from .bridge_settings import async_get_bridge_settings
 from .capture import async_setup_captures
 from .const import (
     ACTION_DECLINE,
@@ -40,6 +41,7 @@ from .const import (
     BRIDGE_RELEASE_TIMEOUT,
     CONF_API_KEY,
     CONF_API_SECRET,
+    CONF_BRIDGE_DEVELOPER,
     CONF_BRIDGE_SECRET,
     CONF_BRIDGE_URL,
     CONF_LIVEKIT_URL,
@@ -232,10 +234,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: TocTocConfigEntry) -> bo
         entry.data[CONF_API_KEY],
         entry.data[CONF_API_SECRET],
     )
+    settings = await (await async_get_bridge_settings(hass)).async_load()
     bridge = (
-        BridgeClient(session, entry.data[CONF_BRIDGE_URL], entry.data.get(CONF_BRIDGE_SECRET, ""))
-        if entry.data.get(CONF_BRIDGE_URL)
-        else None
+        BridgeClient(session, settings[CONF_BRIDGE_URL], settings[CONF_BRIDGE_SECRET])
+        if settings[CONF_BRIDGE_DEVELOPER]
+        else LocalBridgeClient(hass, session)
     )
     intercoms = {
         subentry_id: Intercom(hass, subentry, livekit, bridge)

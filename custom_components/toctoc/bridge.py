@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
+from homeassistant.core import HomeAssistant
 
 BRIDGE_TIMEOUT = ClientTimeout(total=10)
 
@@ -71,3 +72,38 @@ class BridgeClient:
                 return data if isinstance(data, dict) else {}
         except (ClientError, TimeoutError, ValueError) as err:
             raise BridgeError(f"Pont injoignable : {err}") from err
+
+
+class LocalBridgeClient(BridgeClient):
+    """Resolve the internal bridge app through Supervisor discovery."""
+
+    def __init__(self, hass: HomeAssistant, session: ClientSession) -> None:
+        super().__init__(session, "", "")
+        self.hass = hass
+
+    async def _request(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        if "hassio" not in self.hass.config.components:
+            raise BridgeError("Application pont indisponible : Supervisor absent")
+        from aiohasupervisor import SupervisorError
+        from homeassistant.components.hassio.handler import get_supervisor_client
+
+        try:
+            discoveries = await get_supervisor_client(self.hass).discovery.list()
+        except SupervisorError as err:
+            raise BridgeError(f"Découverte du pont impossible : {err}") from err
+        configs: set[tuple[str, str]] = set()
+        for discovery in discoveries:
+            if discovery.service != "toctoc" or not discovery.addon.endswith("_toctoc_pont"):
+                continue
+            url, secret = discovery.config.get("url"), discovery.config.get("secret")
+            expected = f"http://{discovery.addon.replace('_', '-')}:8790"
+            if url != expected or not isinstance(secret, str) or not secret:
+                raise BridgeError("Configuration interne du pont invalide")
+            configs.add((url, secret))
+        if len(configs) != 1:
+            raise BridgeError("Application pont absente ou découverte ambiguë")
+        url, secret = configs.pop()
+        client = BridgeClient(self.session, url, secret)
+        return await client._request(method, path, payload)

@@ -39,7 +39,10 @@ SELFVIEW_POSITIONS: Final = [
     SELFVIEW_TOP_LEFT,
 ]
 CONF_SELFVIEW_RATIO: Final = "selfview_ratio"
-DEFAULT_SELFVIEW_RATIO: Final = 0.33
+DEFAULT_SELFVIEW_RATIO: Final = 0.25
+CONF_FACE_TRACKING_MOBILE: Final = "face_tracking_mobile"
+CONF_FACE_TRACKING_PC: Final = "face_tracking_pc"
+CONF_FACE_TRACKING_DEBUG: Final = "face_tracking_debug"
 CONF_QUICK_ACTION: Final = "quick_action"
 CONF_QUICK_ACTION_NAME: Final = "quick_action_name"
 CONF_REFRESH_IMAGE: Final = "refresh_image"

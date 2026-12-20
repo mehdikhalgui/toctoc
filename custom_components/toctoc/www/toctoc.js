@@ -21,7 +21,7 @@ const hhmm = (iso) =>
 
 // Matches the Python side's DEFAULT_SELFVIEW_RATIO; used when an intercom's info has no
 // selfview_ratio yet (older backend).
-const DEFAULT_SELFVIEW_RATIO = 0.33;
+const DEFAULT_SELFVIEW_RATIO = 0.25;
 
 // Shape of the self-view rectangle before a real frame has arrived: the camera's own aspect
 // ratio from the last frame we actually saw (it rarely changes on the same device), falling
@@ -459,7 +459,10 @@ class TocToc extends EventTarget {
   _clearSession() {
     const session = this.session;
     this.session = null;
-    if (session) this._stopFaceCrop(session);
+    if (session) {
+      session.camWanted = false;
+      this._stopFaceCrop(session);
+    }
     session?.video?.detach();
     this.audioBox.replaceChildren();
     this._update();
@@ -510,12 +513,12 @@ class TocToc extends EventTarget {
     if (wanted) {
       await this._enableCamera(session, session.lk);
     } else {
+      this._stopFaceCrop(session);
       try {
         await setCameraEnabled(session.lk, false);
       } catch (err) {
         // Turning it off never fails in a way the UI needs to show.
       }
-      this._stopFaceCrop(session);
       session.selfVideo = null;
     }
     this._update();
@@ -527,59 +530,103 @@ class TocToc extends EventTarget {
   async _enableCamera(target, room) {
     if (!room || target._camBusy) return;
     target._camBusy = true;
+    const generation = target._cameraGeneration ?? 0;
+    const current = () => (target._cameraGeneration ?? 0) === generation &&
+      target.camWanted && target.lk === room;
+    let track;
+    let published = false;
     try {
-      // A camera lost mid-stream is still published, just muted (see the TrackMuted handlers
-      // above): setCameraEnabled() would call its plain unmute(), which — unlike audio — never
-      // reacquires the device for a video track whose MediaStreamTrack has ended
-      // (client-sdk-js#2035), leaving the picture frozen forever. restartTrack() re-runs
-      // getUserMedia and swaps in the fresh stream on the same publication instead.
+      const info = this.intercoms.get(target.id);
+      let tracking = isMobileDevice()
+        ? info?.face_tracking_mobile ?? true
+        : info?.face_tracking_pc ?? false;
+      let FaceCropProcessor;
+      if (tracking) {
+        try {
+          ({ FaceCropProcessor } = await import(`${STATIC_URL}face-crop.js`));
+        } catch (err) {
+          console.warn("TocToc : recadrage visage indisponible", err);
+          tracking = false;
+        }
+      }
+      if (!current()) return;
       const existing = room.localParticipant.getTrackPublication(window.LivekitClient.Track.Source.Camera);
       if (existing?.track) {
-        await existing.track.restartTrack(mobileVideoCaptureOptions());
+        track = existing.videoTrack ?? existing.track;
+        target._pendingCameraTrack = track;
+        let processor = track.getProcessor();
+        if (processor && (!tracking || processor.name !== "toctoc-face-crop")) {
+          if (!existing.isMuted) await existing.mute();
+          await track.stopProcessor();
+          target._faceProcessor = null;
+          processor = null;
+        }
+        if (tracking && processor) {
+          processor.debug = info?.face_tracking_debug ?? false;
+          target._faceProcessor = processor;
+        }
+        if (!current()) return;
+        await track.restartTrack(mobileVideoCaptureOptions());
+        if (!current()) return;
+        if (tracking && !track.getProcessor()) {
+          target._faceProcessor = new FaceCropProcessor({ debug: info?.face_tracking_debug ?? false });
+          await track.setProcessor(target._faceProcessor);
+        }
+        if (!current()) return;
         if (existing.isMuted) await existing.unmute();
-        target.camOn = true;
-        target.camLost = false;
-        target.selfVideo = existing.videoTrack ?? existing.track;
+        if (!current()) return;
+      } else if (tracking) {
+        track = await window.LivekitClient.createLocalVideoTrack(mobileVideoCaptureOptions());
+        if (!current()) {
+          track.stop();
+          return;
+        }
+        target._pendingCameraTrack = track;
+        target._faceProcessor = new FaceCropProcessor({ debug: info?.face_tracking_debug ?? false });
+        await track.setProcessor(target._faceProcessor);
+        if (!current()) return;
+        await room.localParticipant.publishTrack(track, { source: window.LivekitClient.Track.Source.Camera });
+        published = true;
+        if (!current()) {
+          await room.localParticipant.unpublishTrack(track, true);
+          return;
+        }
       } else {
         const publication = await setCameraEnabled(room, true);
-        target.camOn = true;
-        target.camLost = false;
-        target.selfVideo = publication?.videoTrack ?? null;
+        track = publication?.videoTrack ?? null;
+        if (!current()) {
+          if (track) await setCameraEnabled(room, false);
+          return;
+        }
       }
-      if (isMobileDevice() && target.selfVideo) await this._applyFaceCrop(target);
+      target.camOn = true;
+      target.camLost = false;
+      target.selfVideo = track;
     } catch (err) {
-      target.camOn = false;
-      target.selfVideo = null;
-      // A first attempt failing is reported to the user; a retry failing again just waits
-      // silently for the next devicechange instead of repeating the error.
-      if (!target.camLost) {
-        target.camWanted = false;
-        target.micError = "Caméra refusée ou indisponible.";
+      if (current()) {
+        console.warn("TocToc : caméra indisponible", err);
+        target.camOn = false;
+        target.selfVideo = null;
+        if (!target.camLost) {
+          target.camWanted = false;
+          target.micError = "Caméra refusée ou indisponible.";
+        }
       }
-    }
-    target._camBusy = false;
-  }
-
-  // Phones only: replaces the outgoing camera track (and the self-view's own display) with a
-  // face-tracking crop (see face-crop.js) so both the viewer and the person we're calling see a
-  // compact, face-centered image instead of the raw, elongated phone frame. Best-effort: any
-  // failure (model not loaded yet, replaceTrack unsupported...) just leaves the raw track as-is.
-  async _applyFaceCrop(target) {
-    try {
-      const { FaceCropTrack } = await import(`${STATIC_URL}face-crop.js`);
-      target._faceCrop?.stop();
-      const crop = new FaceCropTrack(target.selfVideo.mediaStreamTrack);
-      target._faceCrop = crop;
-      await target.selfVideo.replaceTrack(crop.track, true);
-    } catch (err) {
-      console.warn("TocToc : recadrage visage indisponible", err);
+    } finally {
+      if (target._pendingCameraTrack === track) target._pendingCameraTrack = null;
+      if (track && !current() && !published) track.stop();
+      target._camBusy = false;
+      if ((target._cameraGeneration ?? 0) !== generation && target.camWanted && target.lk === room) {
+        await this._enableCamera(target, room);
+      }
     }
   }
 
-  // Stops a target's face-crop loop, if any (camera turned off, call/preview ending).
+  // Cancel pending camera setup and release the face-crop loop.
   _stopFaceCrop(target) {
-    target._faceCrop?.stop();
-    target._faceCrop = null;
+    target._cameraGeneration = (target._cameraGeneration ?? 0) + 1;
+    target._faceProcessor?.stop();
+    target._pendingCameraTrack?.stop();
   }
 
   // Retries a camera that disappeared mid-stream (see LocalTrackUnpublished above), triggered by
@@ -660,6 +707,7 @@ class TocToc extends EventTarget {
 
   _openPreview(id) {
     const preview = {
+      id,
       room: this.intercoms.get(id).room,
       lk: null,
       bridge: null,
@@ -888,12 +936,12 @@ class TocToc extends EventTarget {
     if (wanted) {
       await this._enableCamera(preview, preview.lk);
     } else {
+      this._stopFaceCrop(preview);
       try {
         await setCameraEnabled(preview.lk, false);
       } catch (err) {
         // Turning it off never fails in a way the UI needs to show.
       }
-      this._stopFaceCrop(preview);
       preview.selfVideo = null;
     }
     this.dispatchEvent(new Event("change"));
@@ -1125,7 +1173,7 @@ class TocTocView extends HTMLElement {
   // Configured per intercom: whether to show it at all, in which corner, and how wide (as a
   // fraction of the intercom video width); the height follows the camera's own aspect ratio,
   // remembered in localStorage from the last real frame since it rarely changes on one device.
-  _showSelfView(wanted, track, lost, position = "bas-droite", ratio = DEFAULT_SELFVIEW_RATIO) {
+  _showSelfView(wanted, track, lost, position = "bas-droite", ratio = DEFAULT_SELFVIEW_RATIO, tracking = false) {
     const el = this.$.selfview;
     const video = this.$.selfviewVideo;
     if (el._track !== track) {
@@ -1138,7 +1186,8 @@ class TocTocView extends HTMLElement {
         track.attach(video);
         video._onFrameReady = () => {
           el._ready = true;
-          if (video.videoWidth && video.videoHeight && !isMobileDevice()) {
+          if (video.videoWidth && video.videoHeight && !isMobileDevice() &&
+              track.getProcessor?.()?.name !== "toctoc-face-crop") {
             localStorage.setItem(SELFVIEW_ASPECT_KEY, `${video.videoWidth} / ${video.videoHeight}`);
           }
           this.render();
@@ -1151,11 +1200,13 @@ class TocTocView extends HTMLElement {
     video.classList.toggle("show", el._ready);
     el.className = `selfview pip-${position}`;
     el.style.width = `${ratio * 100}%`;
-    el.style.aspectRatio = isMobileDevice()
-      ? SELFVIEW_MOBILE_ASPECT
-      : el._ready && video.videoWidth
-        ? `${video.videoWidth} / ${video.videoHeight}`
-        : getStoredSelfviewAspect();
+    el.style.aspectRatio = tracking
+      ? "1 / 1"
+      : isMobileDevice()
+        ? SELFVIEW_MOBILE_ASPECT
+        : el._ready && video.videoWidth
+          ? `${video.videoWidth} / ${video.videoHeight}`
+          : getStoredSelfviewAspect();
     this.$.selfviewIcon.hidden = el._ready;
     this.$.selfviewIcon.setAttribute("icon", lost ? "mdi:webcam-off" : "mdi:webcam");
   }
@@ -1229,12 +1280,16 @@ class TocTocView extends HTMLElement {
     const selfOn = !!(info.screen && info.selfview && (session ? session.camWanted : this._live && preview?.camWanted));
     const selfVideo = selfOn ? (session ? session.selfVideo : preview?.selfVideo) ?? null : null;
     const selfLost = selfOn && !!(session ? session.camLost : preview?.camLost);
+    const selfTracking = selfVideo
+      ? selfVideo.getProcessor?.()?.name === "toctoc-face-crop"
+      : isMobileDevice() ? info.face_tracking_mobile ?? true : info.face_tracking_pc ?? false;
     this._showSelfView(
       selfOn,
       selfVideo,
       selfLost,
       info.selfview_position,
-      info.selfview_ratio ?? DEFAULT_SELFVIEW_RATIO
+      info.selfview_ratio ?? DEFAULT_SELFVIEW_RATIO,
+      selfTracking
     );
     this._showCamera(camera);
     $.camera.hidden = !camera;

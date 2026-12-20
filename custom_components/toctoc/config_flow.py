@@ -43,6 +43,9 @@ from .const import (
     CONF_BRIDGE_SECRET,
     CONF_BRIDGE_URL,
     CONF_CAMERA_ENTITY,
+    CONF_FACE_TRACKING_DEBUG,
+    CONF_FACE_TRACKING_MOBILE,
+    CONF_FACE_TRACKING_PC,
     CONF_GO2RTC_URL,
     CONF_HAS_SCREEN,
     CONF_LIVEKIT_URL,
@@ -206,9 +209,15 @@ def _intercom_schema(defaults: dict[str, Any]) -> vol.Schema:
                     mode=SelectSelectorMode.LIST,
                 )
             ),
-            key(CONF_SELFVIEW_RATIO, False, DEFAULT_SELFVIEW_RATIO): NumberSelector(
-                NumberSelectorConfig(min=0.1, max=0.8, step=0.01, mode=NumberSelectorMode.SLIDER)
+            key(CONF_SELFVIEW_RATIO, False, round(DEFAULT_SELFVIEW_RATIO * 100)): NumberSelector(
+                NumberSelectorConfig(
+                    min=10, max=80, step=1, mode=NumberSelectorMode.SLIDER,
+                    unit_of_measurement="%",
+                )
             ),
+            key(CONF_FACE_TRACKING_MOBILE, False, True): BooleanSelector(),
+            key(CONF_FACE_TRACKING_PC, False, False): BooleanSelector(),
+            key(CONF_FACE_TRACKING_DEBUG, False, False): BooleanSelector(),
             key(CONF_QUICK_ACTION): EntitySelector(
                 EntitySelectorConfig(domain=list(QUICK_ACTION_SERVICES))
             ),
@@ -246,6 +255,7 @@ class IntercomSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             errors = _validate_intercom(self.hass, user_input)
             if not errors:
+                user_input[CONF_SELFVIEW_RATIO] /= 100
                 return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
         return self.async_show_form(
             step_id="user", data_schema=_intercom_schema(user_input or {}), errors=errors
@@ -260,14 +270,20 @@ class IntercomSubentryFlow(ConfigSubentryFlow):
         if user_input is not None:
             errors = _validate_intercom(self.hass, user_input)
             if not errors:
+                user_input[CONF_SELFVIEW_RATIO] /= 100
                 return self.async_update_and_abort(
                     self._get_entry(),
                     subentry,
                     title=user_input[CONF_NAME],
                     data=user_input,
                 )
+        defaults = user_input
+        if defaults is None:
+            defaults = dict(subentry.data)
+            if CONF_SELFVIEW_RATIO in defaults:
+                defaults[CONF_SELFVIEW_RATIO] = round(defaults[CONF_SELFVIEW_RATIO] * 100)
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_intercom_schema(user_input or dict(subentry.data)),
+            data_schema=_intercom_schema(defaults),
             errors=errors,
         )

@@ -1,6 +1,6 @@
 name: TocToc App
 slug: toctoc_app
-version: "0.8.1"
+version: "0.8.2"
 description: Pont audio et video et serveur LiveKit pour TocToc
 url: https://github.com/mehdikhalgui/toctoc
 arch:

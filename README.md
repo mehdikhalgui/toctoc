@@ -27,13 +27,11 @@ Après un redémarrage de HA, l'interphone revient à l'état inactif.
 
 L'intégration et l'application sont deux installations distinctes. Sur Home Assistant OS :
 
-1. Installer l'application **TocToc App** depuis le dépôt d'applications TocToc, puis la démarrer. Activer au besoin **Démarrer au lancement** et **Watchdog**. Le pont est activé et le serveur LiveKit intégré désactivé par défaut : une installation existante continue ainsi à utiliser son serveur externe.
-2. Copier `custom_components/toctoc` dans `/config/custom_components/` de Home Assistant, puis redémarrer HA. Depuis le PC, avec la clé SSH ajoutée dans l'app **Terminal & SSH** :
+1. Dans **Paramètres → Applications → Installer une application**, ouvrir **⋮ → Dépôts** et ajouter `https://github.com/mehdikhalgui/toctoc`. Installer **TocToc App**, puis la démarrer. Activer au besoin **Démarrer au lancement** et **Watchdog**. Le pont est activé et le serveur LiveKit intégré désactivé par défaut : une installation existante continue ainsi à utiliser son serveur externe.
+2. Depuis Home Assistant 2026.11, ouvrir **Paramètres → Marketplace → Ajouter depuis un lien** et ajouter `https://github.com/mehdikhalgui/toctoc`. Connecter GitHub si demandé et choisir le type **Intégration** si nécessaire. Ouvrir **TocToc** et l'installer. Suivre les indications de Home Assistant si un redémarrage est demandé.
+3. Si la configuration ne s'ouvre pas après l'installation, aller dans **Paramètres → Appareils et services → Ajouter une intégration → TocToc**. Le Marketplace ne gère pas l'application : les deux installations et leurs mises à jour sont distinctes.
 
-```powershell
-scp -r custom_components\toctoc root@192.168.1.201:/config/custom_components/
-ssh root@192.168.1.201 "ha core check && ha core restart"
-```
+Avant Home Assistant 2026.11, utiliser HACS pour ajouter le même dépôt personnalisé comme intégration.
 
 Pour développer une application locale sans publier le dépôt, copier le contenu nécessaire du dossier `app` (`config.yaml`, `Dockerfile`, `requirements.txt`, `bridge.py`, `app.py`, `manager.py`, `rootfs` et `translations`) dans `/local_apps/toctoc_app/` sur HA, puis actualiser le magasin d'applications. L'installation construit l'image sur HA. Le journal et les commandes de l'application se trouvent sous **Paramètres → Applications → TocToc App**.
 

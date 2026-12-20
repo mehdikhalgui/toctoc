@@ -2,6 +2,8 @@
 
 Intégration Home Assistant qui transforme une sonnette en interphone : un appui crée un appel LiveKit, le pont y fait entrer la sonnette (image, son et haut-parleur) et chaque utilisateur HA peut rejoindre l'appel avec un jeton temporaire.
 
+L'icône est dérivée de [Material Design Icons « doorbell-video »](https://pictogrammers.com/library/mdi/icon/doorbell-video/) de Pictogrammers, sous [licence Apache 2.0](LICENSE-MDI-APACHE-2.0) ; sa couleur a été modifiée.
+
 > **État : en test.** L'application Home Assistant TocToc contient le pont et un serveur LiveKit facultatif ; le pont peut aussi être lancé sur un PC en mode développeur ([guide du pont](prototype-pont/README.md)). HA lui envoie la configuration de chaque interphone et vérifie toutes les 30 s qu'il est dans sa salle LiveKit permanente. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement

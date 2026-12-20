@@ -37,9 +37,9 @@ ROOM = "toctoc-porte-port"
 async def test_face_tracking_info_defaults_and_configured_values(entry: MockConfigEntry) -> None:
     intercom = entry.runtime_data.intercoms["porte"]
     keys = ("face_tracking_mobile", "face_tracking_pc", "face_tracking_debug")
-    assert tuple(intercom.info()[key] for key in keys) == (True, False, False)
-    intercom.config = {**intercom.config, **dict(zip(keys, (False, True, True)))}
-    assert tuple(intercom.info()[key] for key in keys) == (False, True, True)
+    assert tuple(intercom.info()[key] for key in keys) == (True, True, False)
+    intercom.config = {**intercom.config, **dict(zip(keys, (False, False, True)))}
+    assert tuple(intercom.info()[key] for key in keys) == (False, False, True)
 
 
 def entity_id(hass: HomeAssistant, domain: str, key: str) -> str:

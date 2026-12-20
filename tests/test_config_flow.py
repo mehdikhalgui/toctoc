@@ -40,12 +40,12 @@ from .conftest import INTERCOM, SERVER
 def test_face_tracking_configuration_defaults_and_saved_values() -> None:
     defaults = _intercom_schema({})(INTERCOM)
     assert defaults[CONF_FACE_TRACKING_MOBILE] is True
-    assert defaults[CONF_FACE_TRACKING_PC] is False
+    assert defaults[CONF_FACE_TRACKING_PC] is True
     assert defaults[CONF_FACE_TRACKING_DEBUG] is False
 
     settings = {
         CONF_FACE_TRACKING_MOBILE: False,
-        CONF_FACE_TRACKING_PC: True,
+        CONF_FACE_TRACKING_PC: False,
         CONF_FACE_TRACKING_DEBUG: True,
     }
     configured = _intercom_schema({**INTERCOM, **settings})({**INTERCOM, **settings})

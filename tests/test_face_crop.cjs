@@ -509,6 +509,65 @@ test("LiveKit processor prepares each newly acquired camera track", async () => 
   assert.equal(processor.processedTrack, undefined);
 });
 
+test("ringing and connecting show the preview until the call video arrives", async () => {
+  const previewVideo = {};
+  const callVideo = {};
+  const info = { id: "door", name: "Door", state: "idle", video: true, participants: [] };
+  const app = {
+    intercoms: new Map([[info.id, info]]),
+    previews: new Map([[info.id, { video: previewVideo }]]),
+    session: null,
+    alerting: () => [],
+  };
+  const frontendContext = vm.createContext({
+    testTocToc: app, window: { matchMedia: () => ({ matches: false }) },
+    navigator: { userAgent: "" }, URL, EventTarget, console,
+    HTMLElement: class {}, customElements: { define() {} },
+  });
+  const file = path.join(__dirname, "..", "custom_components", "toctoc", "www", "toctoc.js");
+  const frontendSource = fs.readFileSync(file, "utf8").replace(
+    "const toctoc = new TocToc();", "const toctoc = globalThis.testTocToc; export { TocTocView };",
+  );
+  const frontend = new vm.SourceTextModule(frontendSource, {
+    context: frontendContext, initializeImportMeta: (meta) => { meta.url = "https://example.test/toctoc.js"; },
+  });
+  await frontend.link(() => { throw new Error("Unexpected import"); });
+  await frontend.evaluate();
+  const view = Object.create(frontend.namespace.TocTocView.prototype);
+  Object.assign(view, {
+    isConnected: true, _id: info.id, _live: false, _videoReady: true,
+    $: {
+      name: {}, badge: {}, status: {}, detail: {}, error: {}, camera: {}, placeholder: {},
+      video: { classList: { toggle() {} } },
+    },
+    _showVideo(track) { this.shownVideo = track; },
+    _showSelfView() {}, _showCamera() {}, _button() {}, _trimButtons() {},
+  });
+
+  view.render();
+  assert.equal(view.shownVideo, null, "standby preview is hidden until requested");
+  view._live = true;
+  view.render();
+  assert.equal(view.shownVideo, previewVideo, "requested standby preview is shown");
+  view._live = false;
+  info.state = "ringing";
+  view.render();
+  assert.equal(view.shownVideo, previewVideo, "ringing shows the preview automatically");
+  info.state = "in_call";
+  view.render();
+  assert.equal(view.shownVideo, previewVideo, "an ongoing call shows the preview before joining");
+  app.session = { id: info.id, status: "connexion", video: null };
+  view.render();
+  assert.equal(view.shownVideo, previewVideo, "preview remains visible while connecting");
+  app.session.video = callVideo;
+  view.render();
+  assert.equal(view.shownVideo, callVideo, "call video takes priority when available");
+  app.session = null;
+  info.state = "idle";
+  view.render();
+  assert.equal(view.shownVideo, null, "preview is hidden again after the call");
+});
+
 test("call and preview camera tracking respects each intercom's device options", async () => {
   let mobile = false;
   const events = [];
@@ -543,6 +602,7 @@ test("call and preview camera tracking respects each intercom's device options",
   app.intercoms = new Map([
     ["default", {}],
     ["other", { face_tracking_mobile: false, face_tracking_pc: true, face_tracking_debug: true }],
+    ["disabled", { face_tracking_pc: false }],
   ]);
   win.LivekitClient.createLocalVideoTrack = async () => ({
     setProcessor: async (processor) => events.push(["prepared", processor.debug]),
@@ -553,11 +613,11 @@ test("call and preview camera tracking respects each intercom's device options",
     setTrackEnabled: async () => { events.push(["raw"]); return { videoTrack: {} }; },
     publishTrack: async () => events.push(["published"]),
   } };
-  for (const [id, onPhone] of [["default", true], ["default", false], ["other", true], ["other", false]]) {
+  for (const [id, onPhone] of [["default", true], ["default", false], ["other", true], ["other", false], ["disabled", false]]) {
     mobile = onPhone;
     await app._enableCamera({ id, camWanted: true, lk: room }, room);
   }
-  assert.deepEqual(events, [["prepared", false], ["published"], ["raw"], ["raw"], ["prepared", true], ["published"]]);
+  assert.deepEqual(events, [["prepared", false], ["published"], ["prepared", false], ["published"], ["raw"], ["prepared", true], ["published"], ["raw"]]);
 
   let release;
   let ready;

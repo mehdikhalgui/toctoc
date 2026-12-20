@@ -134,9 +134,11 @@ async def test_ring_then_answer_updates_each_phone(
         assert data["image"] == "/api/camera_proxy/camera.sonnette"
         answer, decline = data["actions"]
         assert answer["title"] == "Répondre"
-        assert answer["uri"] == data["clickAction"] == "/toctoc?repondre=porte"
+        assert data["clickAction"] == "/toctoc"
+        assert answer["uri"] == "/toctoc?repondre=porte"
         assert decline["title"] == "Refuser"
         assert decline["action"] == f"TOCTOC_REFUSER_{call_key(entry)}_1"
+        assert "uri" not in decline
         assert (data["chronometer"], data["when"], data["when_relative"]) == (True, 30, True)
         assert data["timeout"] == 45
         assert data["visibility"] == "public"
@@ -153,6 +155,8 @@ async def test_ring_then_answer_updates_each_phone(
     assert taken["data"]["tag"] == TAG
     assert taken["data"]["channel"] == "TocToc"
     assert [a["title"] for a in taken["data"]["actions"]] == ["Rejoindre"]
+    assert taken["data"]["clickAction"] == "/toctoc"
+    assert taken["data"]["actions"][0]["uri"] == "/toctoc?repondre=porte"
 
     livekit["list_participants"].return_value = [{"identity": BRIDGE_IDENTITY}]
     await advance(hass, freezer, 3)
@@ -169,20 +173,35 @@ async def test_ring_when_silent_uses_alarm_stream(
 
 
 @pytest.mark.parametrize("options", [{CONF_ANSWER_WITH: "meet"}])
+@pytest.mark.parametrize("ios_devices", [set(), {"Xiaomei Phone"}])
 async def test_answer_with_livekit_meet_gives_personal_token(
     hass: HomeAssistant,
     entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
     users: dict[str, MockUser],
     phones: dict[str, list[ServiceCall]],
+    ios_devices: set[str],
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     await ring(hass)
 
     for device, owner in (("Mehdi Phone", "Mehdi"), ("Xiaomei Phone", "Xiaomei")):
-        uri = last(phones[device])["data"]["actions"][0]["uri"]
+        data = last(phones[device])["data"]
+        assert data["url" if device in ios_devices else "clickAction"] == "/toctoc"
+        uri = data["actions"][0]["uri"]
         assert uri.startswith("https://meet.livekit.io/custom?")
         token = parse_qs(urlsplit(uri).query)["token"][0]
         claims = jwt.decode(token, SERVER["api_secret"], algorithms=["HS256"])
         assert claims["sub"].startswith(f"ha-{users[owner].id}-")
+
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": joined(entry, users["Mehdi"].id), "name": "Mehdi"},
+    ]
+    await advance(hass, freezer, 3)
+    taken = last(phones["Xiaomei Phone"])["data"]
+    assert taken["url" if "Xiaomei Phone" in ios_devices else "clickAction"] == "/toctoc"
+    assert taken["actions"][0]["uri"] == uri
 
 
 async def test_unanswered_call_becomes_missed_and_hang_up_clears(
@@ -251,17 +270,32 @@ async def test_ring_falls_back_to_camera_when_capture_fails(
 
 @pytest.mark.parametrize("ios_devices", [{"Xiaomei Phone"}])
 async def test_ios_gets_live_camera_and_time_sensitive_ring(
-    hass: HomeAssistant, entry: MockConfigEntry, phones: dict[str, list[ServiceCall]]
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    livekit: dict[str, AsyncMock],
+    users: dict[str, MockUser],
+    phones: dict[str, list[ServiceCall]],
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     await ring(hass)
 
     data = last(phones["Xiaomei Phone"])["data"]
-    assert data["url"] == "/toctoc?repondre=porte"
+    assert data["url"] == "/toctoc"
+    assert data["actions"][0]["uri"] == "/toctoc?repondre=porte"
     assert data["entity_id"] == "camera.sonnette"
     assert data["push"]["interruption-level"] == "time-sensitive"
     assert data["actions"][1]["destructive"] is True
+    assert "uri" not in data["actions"][1]
     assert not {"clickAction", "channel", "chronometer", "image"} & data.keys()
     assert "chronometer" in last(phones["Mehdi Phone"])["data"]
+    livekit["list_participants"].return_value = [
+        {"identity": BRIDGE_IDENTITY},
+        {"identity": joined(entry, users["Mehdi"].id), "name": "Mehdi"},
+    ]
+    await advance(hass, freezer, 3)
+    taken = last(phones["Xiaomei Phone"])["data"]
+    assert taken["url"] == "/toctoc"
+    assert taken["actions"][0]["uri"] == "/toctoc?repondre=porte"
 
 
 @pytest.mark.parametrize(
@@ -396,6 +430,8 @@ async def test_refresh_image_while_ringing(
     await advance(hass, freezer, 5)
     data = last(phones["Xiaomei Phone"])["data"]
     assert data["alert_once"] is True
+    assert data["clickAction"] == "/toctoc"
+    assert data["actions"][0]["uri"] == "/toctoc?repondre=porte"
     assert data["image"].startswith("/api/camera_proxy/camera.sonnette?t=")
     assert data["when"] == 25
     assert len(phones["Mehdi Phone"]) == sent_to_mehdi

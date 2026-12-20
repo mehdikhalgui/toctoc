@@ -265,7 +265,7 @@ class Intercom:
             "selfview_position": self.config.get(CONF_SELFVIEW_POSITION, SELFVIEW_BOTTOM_RIGHT),
             "selfview_ratio": self.config.get(CONF_SELFVIEW_RATIO, DEFAULT_SELFVIEW_RATIO),
             "face_tracking_mobile": self.config.get(CONF_FACE_TRACKING_MOBILE, True),
-            "face_tracking_pc": self.config.get(CONF_FACE_TRACKING_PC, False),
+            "face_tracking_pc": self.config.get(CONF_FACE_TRACKING_PC, True),
             "face_tracking_debug": self.config.get(CONF_FACE_TRACKING_DEBUG, False),
             "room": self.room,
             "call_id": call.key if call else None,

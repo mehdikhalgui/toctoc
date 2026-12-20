@@ -1261,7 +1261,7 @@ class TocTocView extends HTMLElement {
     // presence: unsubscribing from it is an async round trip to the server, so clicking "Masquer
     // la vidéo" must drop straight to the placeholder instead of waiting for that to complete.
     // A real call's video (session.video) is always shown regardless of this toggle.
-    const video = session?.video ?? (this._live ? preview?.video : null) ?? null;
+    const video = session?.video ?? (info.state !== "idle" || this._live ? preview?.video : null) ?? null;
     // At rest the video only plays on request; a call resets the request.
     if (info.state !== "idle") this._live = false;
     // Optimistic toggle: if the live video never comes (preview.failed), revert the button on its own.

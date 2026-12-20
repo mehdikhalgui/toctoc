@@ -114,7 +114,7 @@ async def test_server_created_after_livekit_accepts_credentials(
 async def test_new_server_defaults_to_integrated_services(
     hass: HomeAssistant, livekit: dict[str, AsyncMock]
 ) -> None:
-    credentials = ("ws://local-toctoc-pont:7880", "internal-key", "internal-secret-at-least-32-characters")
+    credentials = ("ws://local-toctoc-app:7880", "internal-key", "internal-secret-at-least-32-characters")
     flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     values = flow["data_schema"]({CONF_LIVEKIT_URL: SERVER[CONF_LIVEKIT_URL]})
     assert values[CONF_LIVEKIT_EXTERNAL] is False
@@ -167,7 +167,7 @@ async def test_validation_error_preserves_selected_external_modes(hass: HomeAssi
 async def test_switch_to_integrated_livekit_preserves_entry_and_external_credentials(
     hass: HomeAssistant, entry: MockConfigEntry, livekit: dict[str, AsyncMock]
 ) -> None:
-    credentials = ("ws://local-toctoc-pont:7880", "internal-key", "internal-secret-at-least-32-characters")
+    credentials = ("ws://local-toctoc-app:7880", "internal-key", "internal-secret-at-least-32-characters")
     before_id = entry.entry_id
     with (
         patch("custom_components.toctoc.config_flow.async_integrated_credentials", AsyncMock(return_value=credentials)),

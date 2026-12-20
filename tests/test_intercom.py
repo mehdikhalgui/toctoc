@@ -149,9 +149,9 @@ async def test_integrated_livekit_uses_internal_url_only_for_local_bridge(
     entry: MockConfigEntry, bridge: dict[str, AsyncMock]
 ) -> None:
     intercom = entry.runtime_data.intercoms["porte"]
-    intercom.livekit.internal_url = "ws://local-toctoc-pont:7880"
+    intercom.livekit.internal_url = "ws://local-toctoc-app:7880"
     await intercom._async_configure()
-    assert bridge["configure"].await_args.args[1]["livekit_url"] == "ws://local-toctoc-pont:7880"
+    assert bridge["configure"].await_args.args[1]["livekit_url"] == "ws://local-toctoc-app:7880"
     intercom.bridge = BridgeClient(intercom.bridge.session, "http://developer:8790", "secret")
     await intercom._async_configure()
     assert bridge["configure"].await_args.args[1]["livekit_url"] == SERVER["livekit_url"]

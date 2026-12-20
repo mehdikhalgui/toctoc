@@ -9,9 +9,9 @@ import sys
 
 import aiohttp
 
-import pont
+import bridge
 
-LOG = logging.getLogger("pont")
+LOG = logging.getLogger("bridge")
 DATA = Path("/data")
 SUPERVISOR = "http://supervisor"
 PORT = 8790
@@ -55,9 +55,9 @@ def main():
     secret = shared_secret()
     if not secret:
         raise ValueError("Le secret interne du pont est vide")
-    os.environ["TOCTOC_PONT_SECRET"] = secret
-    sys.argv = ["pont.py", "--serve", "--port", str(PORT)]
-    pont.main()
+    os.environ["TOCTOC_BRIDGE_SECRET"] = secret
+    sys.argv = ["bridge.py", "--serve", "--port", str(PORT)]
+    bridge.main()
 
 
 if __name__ == "__main__":

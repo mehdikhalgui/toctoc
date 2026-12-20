@@ -41,7 +41,7 @@ SUBSCRIBER_QUEUE = 120
 # Seul le H.264 est demandé : go2rtc n'envoie alors que la vidéo.
 MSE_CODECS = "avc1.640029,avc1.64002A,avc1.640033,avc1.4D401F,avc1.42E01E"
 START_CODE = b"\x00\x00\x00\x01"
-LOG = logging.getLogger("pont")
+LOG = logging.getLogger("bridge")
 
 
 class HideLibwebrtc(logging.Filter):
@@ -1394,7 +1394,7 @@ def force_exit_after(delay, exit=os._exit):
 
 
 async def serve(args):
-    secret = os.environ.get("TOCTOC_PONT_SECRET") or getpass(
+    secret = os.environ.get("TOCTOC_BRIDGE_SECRET") or getpass(
         "Secret partagé avec Home Assistant (saisie masquée) : "
     ).strip()
     if not secret:
@@ -1427,7 +1427,7 @@ async def serve(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Prototype de pont Frigate vers LiveKit")
+    parser = argparse.ArgumentParser(description="Pont Frigate vers LiveKit")
     parser.add_argument("--frigate-url", default="http://192.168.1.202:5000")
     parser.add_argument("--video-stream", default="sonnette_sub")
     parser.add_argument("--audio-stream", default="sonnette")

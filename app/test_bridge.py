@@ -16,7 +16,7 @@ from aiohttp import web
 import app
 import manager
 
-from pont import (
+from bridge import (
     START_CODE, SUBSCRIBER_QUEUE, HideLibwebrtc, MixerTrack, SAMPLES, SummarizeDecodeErrors, VideoFeed, VideoInit,
     IntercomRoom, VideoSample, create_app, finish, force_exit_after, parse_fragment, parse_init, token_expiry,
     watch_loop,
@@ -65,12 +65,24 @@ def fragment(frames, decode_time=0):
 
 
 class AppTests(unittest.IsolatedAsyncioTestCase):
+    def test_launches_bridge_with_shared_secret(self):
+        with (
+            patch.object(app, "shared_secret", return_value="secret"),
+            patch.object(app.bridge, "main") as main,
+            patch.dict(app.os.environ, {}, clear=False),
+            patch.object(app.sys, "argv", []),
+        ):
+            app.main()
+            main.assert_called_once_with()
+            self.assertEqual(app.os.environ["TOCTOC_BRIDGE_SECRET"], "secret")
+            self.assertEqual(app.sys.argv, ["bridge.py", "--serve", "--port", "8790"])
+
     async def test_registers_and_reuses_internal_discovery(self):
         requests = []
         supervisor = web.Application()
 
         async def info(request):
-            return web.json_response({"data": {"slug": "local_toctoc_pont", "hostname": "local-toctoc-pont"}})
+            return web.json_response({"data": {"slug": "local_toctoc_app", "hostname": "local-toctoc-app"}})
 
         async def create_discovery(request):
             data = await request.json()
@@ -89,7 +101,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                 await app.announce("secret")
             expected = {
                 "service": "toctoc",
-                "config": {"url": "http://local-toctoc-pont:8790", "secret": "secret"},
+                "config": {"url": "http://local-toctoc-app:8790", "secret": "secret"},
             }
             self.assertEqual(requests, [expected, expected])
         finally:
@@ -210,11 +222,11 @@ class LogFilterTests(unittest.TestCase):
 
         decode = "RTCRtpReceiver(%s) failed to decode %s frame: %s"
         log_filter = SummarizeDecodeErrors(interval=60)
-        with patch("pont.time.monotonic", return_value=log_filter.last + 10):
+        with patch("bridge.time.monotonic", return_value=log_filter.last + 10):
             self.assertFalse(log_filter.filter(record(decode)))
         self.assertTrue(log_filter.filter(record("autre avertissement")))
-        with patch("pont.time.monotonic", return_value=log_filter.last + 61):
-            with self.assertLogs("pont", logging.INFO) as logs:
+        with patch("bridge.time.monotonic", return_value=log_filter.last + 61):
+            with self.assertLogs("bridge", logging.INFO) as logs:
                 self.assertFalse(log_filter.filter(record(decode)))
         self.assertIn("2 images illisibles", logs.output[0])
         self.assertEqual(log_filter.count, 0)
@@ -245,7 +257,7 @@ class MixerTests(unittest.IsolatedAsyncioTestCase):
 def jwt(exp):
     def part(data):
         return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
-    return f"{part({'alg': 'HS256'})}.{part({'exp': exp, 'sub': 'toctoc-pont'})}.signature"
+    return f"{part({'alg': 'HS256'})}.{part({'exp': exp, 'sub': 'toctoc-bridge'})}.signature"
 
 
 def intercom(room="toctoc-porte-ab12", token="jeton", stream="sonnette_sub"):
@@ -443,7 +455,7 @@ class IntercomRoomTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         room._session = session
-        with self.assertLogs("pont", logging.WARNING):
+        with self.assertLogs("bridge", logging.WARNING):
             room.start()
             await asyncio.sleep(0.01)
         self.assertEqual((room.state, sessions), ("erreur", []))
@@ -463,7 +475,7 @@ class IntercomRoomTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         room._session = session
-        with patch("pont.ROOM_RETRY", (0.01,)), self.assertLogs("pont", logging.WARNING) as logs:
+        with patch("bridge.ROOM_RETRY", (0.01,)), self.assertLogs("bridge", logging.WARNING) as logs:
             room.start()
             await asyncio.sleep(0.2)
         self.assertEqual(len(attempts), 3)
@@ -472,7 +484,7 @@ class IntercomRoomTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_call_waits_for_the_room_and_is_capped(self):
         room = self.room(jwt(time.time() + 3600))
-        with patch("pont.MAX_CALL", 0.05), self.assertLogs("pont", logging.WARNING) as logs:
+        with patch("bridge.MAX_CALL", 0.05), self.assertLogs("bridge", logging.WARNING) as logs:
             room.start_call({"appel": "A1"})
             self.assertIsNone(room.call_task)
             self.assertEqual(room.call_id, "A1")
@@ -485,7 +497,7 @@ class IntercomRoomTests(unittest.IsolatedAsyncioTestCase):
 class ForceExitTests(unittest.TestCase):
     def test_exits_when_shutdown_is_blocked(self):
         codes = []
-        with self.assertLogs("pont", logging.WARNING) as logs:
+        with self.assertLogs("bridge", logging.WARNING) as logs:
             force_exit_after(0.05, exit=codes.append).join(1)
         self.assertEqual(codes, [1])
         self.assertIn("fermeture forcée", logs.output[0])
@@ -508,7 +520,7 @@ class WatchLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_reports_a_blocked_loop(self):
         watchdog = asyncio.ensure_future(watch_loop(interval=0.05, threshold=0.2))
         await asyncio.sleep(0.1)
-        with self.assertLogs("pont", logging.WARNING) as logs:
+        with self.assertLogs("bridge", logging.WARNING) as logs:
             time.sleep(0.4)
             await asyncio.sleep(0.1)
         watchdog.cancel()

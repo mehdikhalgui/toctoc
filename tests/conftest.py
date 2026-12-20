@@ -29,8 +29,8 @@ SERVER = {
     CONF_LIVEKIT_URL: "wss://livekit.example",
     CONF_API_KEY: "cle",
     CONF_API_SECRET: "secret-livekit-assez-long-pour-hs256",
-    CONF_BRIDGE_URL: "http://pont:8790",
-    CONF_BRIDGE_SECRET: "secret-pont",
+    CONF_BRIDGE_URL: "http://bridge:8790",
+    CONF_BRIDGE_SECRET: "secret-bridge",
 }
 INTERCOM = {
     "name": "Porte",

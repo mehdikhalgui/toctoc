@@ -4,7 +4,7 @@ Intégration Home Assistant qui transforme une sonnette en interphone : un appui
 
 L'icône est dérivée de [Material Design Icons « doorbell-video »](https://pictogrammers.com/library/mdi/icon/doorbell-video/) de Pictogrammers, sous [licence Apache 2.0](LICENSE-MDI-APACHE-2.0) ; sa couleur a été modifiée.
 
-> **État : en test.** L'application Home Assistant TocToc contient le pont et un serveur LiveKit facultatif ; le pont peut aussi être lancé sur un PC en mode développeur ([guide du pont](prototype-pont/README.md)). HA lui envoie la configuration de chaque interphone et vérifie toutes les 30 s qu'il est dans sa salle LiveKit permanente. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
+> **État : en test.** L'application Home Assistant TocToc App contient le pont et un serveur LiveKit facultatif ; le pont peut aussi être lancé sur un PC en mode développeur ([guide du pont](app/README.md)). HA lui envoie la configuration de chaque interphone et vérifie toutes les 30 s qu'il est dans sa salle LiveKit permanente. Les appels s'affichent dans HA : fenêtre d'appel sur toutes les pages, panneau **Interphone** et carte de tableau de bord.
 
 ## Fonctionnement
 
@@ -27,7 +27,7 @@ Après un redémarrage de HA, l'interphone revient à l'état inactif.
 
 L'intégration et l'application sont deux installations distinctes. Sur Home Assistant OS :
 
-1. Installer l'application **TocToc** depuis le dépôt d'applications TocToc, puis la démarrer. Activer au besoin **Démarrer au lancement** et **Watchdog**. Le pont est activé et le serveur LiveKit intégré désactivé par défaut : une installation existante continue ainsi à utiliser son serveur externe.
+1. Installer l'application **TocToc App** depuis le dépôt d'applications TocToc, puis la démarrer. Activer au besoin **Démarrer au lancement** et **Watchdog**. Le pont est activé et le serveur LiveKit intégré désactivé par défaut : une installation existante continue ainsi à utiliser son serveur externe.
 2. Copier `custom_components/toctoc` dans `/config/custom_components/` de Home Assistant, puis redémarrer HA. Depuis le PC, avec la clé SSH ajoutée dans l'app **Terminal & SSH** :
 
 ```powershell
@@ -35,7 +35,7 @@ scp -r custom_components\toctoc root@192.168.1.201:/config/custom_components/
 ssh root@192.168.1.201 "ha core check && ha core restart"
 ```
 
-Pour développer une application locale sans publier le dépôt, copier le contenu nécessaire du dossier `prototype-pont` (`config.yaml`, `Dockerfile`, `requirements.txt`, `pont.py`, `app.py`, `manager.py`, `rootfs` et `translations`) dans `/local_apps/toctoc_pont/` sur HA, puis actualiser le magasin d'applications. L'installation construit l'image sur HA. Le journal et les commandes de l'application se trouvent sous **Paramètres → Applications → TocToc**.
+Pour développer une application locale sans publier le dépôt, copier le contenu nécessaire du dossier `app` (`config.yaml`, `Dockerfile`, `requirements.txt`, `bridge.py`, `app.py`, `manager.py`, `rootfs` et `translations`) dans `/local_apps/toctoc_app/` sur HA, puis actualiser le magasin d'applications. L'installation construit l'image sur HA. Le journal et les commandes de l'application se trouvent sous **Paramètres → Applications → TocToc App**.
 
 Lors d'une mise à jour depuis une version utilisant le pont PC, arrêter d'abord celui-ci : le pont HA est sélectionné par défaut. L'ancienne adresse et son secret sont conservés comme réglages développeur.
 
@@ -66,7 +66,7 @@ Dans la configuration de l'application, désactiver **Activer le pont intégré*
 
 ### Serveur LiveKit intégré
 
-Dans **Paramètres → Applications → TocToc → Configuration**, activer **Activer le serveur LiveKit intégré** et renseigner l'IPv4 que les clients doivent utiliser pour les médias : dans une installation Pangolin, c'est l'IPv4 publique du VPS. Les ports hôte `7880/tcp`, `7881/tcp` et `7882/udp` sont renseignés par défaut ; vérifier leur configuration dans l'onglet réseau, notamment après une mise à jour ou en cas de conflit avec une autre application. Redémarrer l'application après modification. Le pont et LiveKit peuvent être activés indépendamment, mais changer une option nécessite le redémarrage de toute l'application.
+Dans **Paramètres → Applications → TocToc App → Configuration**, activer **Activer le serveur LiveKit intégré** et renseigner l'IPv4 que les clients doivent utiliser pour les médias : dans une installation Pangolin, c'est l'IPv4 publique du VPS. Les ports hôte `7880/tcp`, `7881/tcp` et `7882/udp` sont renseignés par défaut ; vérifier leur configuration dans l'onglet réseau, notamment après une mise à jour ou en cas de conflit avec une autre application. Redémarrer l'application après modification. Le pont et LiveKit peuvent être activés indépendamment, mais changer une option nécessite le redémarrage de toute l'application.
 
 La clé et le secret LiveKit sont générés automatiquement et conservés dans les données de l'application. Ils transitent par la découverte Supervisor et sont inclus dans les sauvegardes : protéger ces sauvegardes. Une perte des données de l'application entraîne de nouveaux identifiants. Le serveur externe reste sélectionné dans l'intégration jusqu'au changement explicite dans **Reconfigurer** ; les anciens identifiants sont conservés.
 

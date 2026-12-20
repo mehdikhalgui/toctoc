@@ -70,7 +70,7 @@ CAPTURE_WAIT: Final = 1.0
 CAPTURES_KEPT: Final = 20
 CAPTURE_URL: Final = "/api/toctoc/capture"
 
-BRIDGE_IDENTITY: Final = "toctoc-pont"
+BRIDGE_IDENTITY: Final = "toctoc-bridge"
 # The bridge stays in the intercom's room: HA sends a new token before half of it is used.
 BRIDGE_TOKEN_TTL: Final = 3600
 BRIDGE_TOKEN_RENEW: Final = BRIDGE_TOKEN_TTL // 2

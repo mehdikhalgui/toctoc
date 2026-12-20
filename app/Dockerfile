@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libg
 COPY --from=python /usr/local /usr/local
 COPY --from=livekit /livekit-server /usr/local/bin/livekit-server
 WORKDIR /app
-COPY pont.py app.py manager.py ./
+COPY bridge.py app.py manager.py ./
 COPY rootfs /
 RUN sed -i 's/\r$//' /etc/cont-init.d/00-toctoc.sh /etc/services.d/*/run \
     && chmod +x /etc/cont-init.d/00-toctoc.sh /etc/services.d/*/run \

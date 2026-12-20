@@ -53,9 +53,9 @@ async def test_integrated_server_uses_internal_api_url(
     session = aioclient_mock.create_session(hass.loop)
     client = LiveKitClient(
         session, "wss://public.example", "key", "secret-long-enough-for-this-test-case",
-        internal_url="ws://local-toctoc-pont:7880",
+        internal_url="ws://local-toctoc-app:7880",
     )
-    aioclient_mock.post("http://local-toctoc-pont:7880/twirp/livekit.RoomService/ListRooms", json={"rooms": []})
+    aioclient_mock.post("http://local-toctoc-app:7880/twirp/livekit.RoomService/ListRooms", json={"rooms": []})
     assert await client.list_rooms() == []
     assert client.url == "wss://public.example"
     await session.close()

@@ -32,7 +32,7 @@ async def async_app_discoveries(hass: HomeAssistant) -> list:
         raise BridgeError(f"Découverte de l'application impossible : {err}") from err
     return [
         discovery for discovery in discoveries
-        if discovery.service == "toctoc" and discovery.addon.endswith("_toctoc_pont")
+        if discovery.service == "toctoc" and discovery.addon.endswith("_toctoc_app")
     ]
 
 

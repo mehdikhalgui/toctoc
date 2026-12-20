@@ -1,0 +1,8 @@
+#!/command/with-contenv bash
+set -e
+enabled="$(jq -r '.bridge_enabled | if type == "boolean" then . else error("bridge_enabled invalide") end' /data/options.json)"
+if [ "$enabled" = "true" ]; then
+    exec python -u /app/app.py
+fi
+echo "Pont TocToc désactivé"
+exec sleep infinity

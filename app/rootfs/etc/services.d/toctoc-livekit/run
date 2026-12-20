@@ -1,0 +1,8 @@
+#!/command/with-contenv bash
+set -e
+enabled="$(jq -r '.livekit_enabled | if type == "boolean" then . else error("livekit_enabled invalide") end' /data/options.json)"
+if [ "$enabled" = "true" ]; then
+    exec livekit-server --config /run/toctoc-livekit.json
+fi
+echo "Serveur LiveKit désactivé"
+exec sleep infinity

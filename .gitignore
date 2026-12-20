@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Downloaded automatically by frontend.py on first start (see README); not an external lib we
+# maintain, no need to version it.
+custom_components/toctoc/www/vendor/
+

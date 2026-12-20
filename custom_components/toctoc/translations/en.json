@@ -1,0 +1,265 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "LiveKit server",
+        "description": "Conference server used by the intercoms. The API key and secret are in the credentials generated when LiveKit was installed.",
+        "data": {
+          "livekit_url": "LiveKit URL",
+          "livekit_external": "Use an external LiveKit server",
+          "api_key": "API key",
+          "api_secret": "API secret",
+          "bridge_developer": "Use an external developer bridge",
+          "bridge_url": "Developer bridge URL",
+          "bridge_secret": "Developer bridge secret"
+        },
+        "data_description": {
+          "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "livekit_external": "Off: use the TocToc app's server and automatic credentials. On: enter the external server's API key and secret.",
+          "api_key": "LiveKit API key, used by Home Assistant to create calls.",
+          "api_secret": "Secret matching the API key.",
+          "bridge_developer": "Off: use the TocToc app's bridge. On: use a developer bridge on another computer. Stop the other bridge manually before switching.",
+          "bridge_url": "Developer bridge address, for example http://192.168.1.10:8790. Retained when developer mode is off.",
+          "bridge_secret": "Secret shared with the developer bridge. Retained when developer mode is off."
+        }
+      },
+      "reconfigure": {
+        "title": "LiveKit server",
+        "data": {
+          "livekit_url": "LiveKit URL",
+          "livekit_external": "Use an external LiveKit server",
+          "api_key": "API key",
+          "api_secret": "API secret",
+          "bridge_developer": "Use an external developer bridge",
+          "bridge_url": "Developer bridge URL",
+          "bridge_secret": "Developer bridge secret"
+        },
+        "data_description": {
+          "livekit_url": "Address of the conference server, reachable by phones, for example wss://livekit.example.com.",
+          "livekit_external": "Off: use the TocToc app's server. On: use an external server. External credentials are retained for switching back.",
+          "api_key": "LiveKit API key, used by Home Assistant to create calls.",
+          "api_secret": "Secret matching the API key.",
+          "bridge_developer": "Off: use the TocToc app's bridge. On: use a developer bridge on another computer. Stop the other bridge manually before switching.",
+          "bridge_url": "Developer bridge address, for example http://192.168.1.10:8790. Retained when developer mode is off.",
+          "bridge_secret": "Secret shared with the developer bridge. Retained when developer mode is off."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the LiveKit server.",
+      "invalid_auth": "LiveKit rejected the API key or secret.",
+      "invalid_url": "The URL must start with wss:// or ws://.",
+      "livekit_credentials_required": "A key and secret are required for an external server.",
+      "bridge_secret_required": "A secret is required in developer mode.",
+      "bridge_url_required": "An HTTP or HTTPS URL is required in developer mode."
+    },
+    "abort": {
+      "already_configured": "This LiveKit server is already configured.",
+      "reconfigure_successful": "Configuration updated.",
+      "wrong_server": "To use another LiveKit server, add a new entry.",
+      "bridge_discovered": "Bridge app discovered."
+    }
+  },
+  "config_subentries": {
+    "intercom": {
+      "entry_type": "Intercom",
+      "initiate_flow": {
+        "user": "Add intercom",
+        "reconfigure": "Reconfigure intercom"
+      },
+      "step": {
+        "user": {
+          "title": "Intercom",
+          "description": "The trigger can be any entity: doorbell visitor, button, event entity… go2rtc streams are needed for the doorbell to join calls.",
+          "data": {
+            "name": "Name",
+            "trigger_entity": "Trigger",
+            "camera_entity": "Camera",
+            "ring_timeout": "Delay before missed call",
+            "go2rtc_url": "go2rtc / Frigate URL",
+            "video_stream": "Video stream",
+            "audio_stream": "Audio stream (outdoor microphone)",
+            "talk_stream": "Talk stream (outdoor speaker)",
+            "notify_persons": "People to notify",
+            "notify_devices": "Phones",
+            "answer_with": "Answer button opens",
+            "ring_when_silent": "Ring even in silent mode",
+            "has_screen": "Screen at the doorbell",
+            "selfview": "Show my camera as an overlay",
+            "selfview_position": "Overlay position",
+            "selfview_ratio": "Overlay size",
+            "face_tracking_mobile": "Face tracking on phones",
+            "face_tracking_pc": "Face tracking on PCs",
+            "face_tracking_debug": "Face tracking debug",
+            "quick_action": "Quick action",
+            "quick_action_name": "Quick action button label",
+            "refresh_image": "Refresh the image while ringing",
+            "refresh_image_interval": "Refresh interval"
+          },
+          "data_description": {
+            "name": "Intercom name, used in notifications and entity names.",
+            "trigger_entity": "Entity that rings: doorbell visitor or button, input_button, event entity… A call starts when it turns \"on\" or, for a button or event, on every new press.",
+            "camera_entity": "Optional. Home Assistant camera of the doorbell. Used for the notification image (snapshot on press, refreshed image, live on iOS) and for the \"Show video\" button of the idle call window. Preferably choose the doorbell's Frigate camera. During a call the go2rtc / Frigate video has priority; the camera only stands in if it does not arrive.",
+            "ring_timeout": "How long the call rings unanswered before it is missed. A new press restarts it.",
+            "go2rtc_url": "Optional. Address of the go2rtc serving the doorbell, for example http://192.168.1.202:5000 for Frigate's. The bridge takes video and sound from it into the call. Leave empty for an intercom without bridge.",
+            "video_stream": "Name of the go2rtc stream whose video is sent into the call (video of the call window). Required when a go2rtc URL is set.",
+            "audio_stream": "Name of the go2rtc stream carrying the doorbell microphone: what you hear from the visitor. Required when a go2rtc URL is set.",
+            "talk_stream": "Name of the go2rtc stream that receives your voice and plays it on the doorbell speaker. Required when a go2rtc URL is set.",
+            "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
+            "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
+            "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
+            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "selfview": "Check to see your own camera, small, overlaid on the video during the call (requires a screen at the doorbell and the camera turned on).",
+            "selfview_position": "Corner of the image where my camera overlay is shown.",
+            "selfview_ratio": "Width of my camera overlay, as a percentage of the doorbell video width.",
+            "face_tracking_mobile": "Automatically crop the phone camera around the face.",
+            "face_tracking_pc": "Automatically crop the PC camera around the face, in square 1:1.",
+            "face_tracking_debug": "Show the detection rectangle and tracking arrow in the video, also visible to the other participant.",
+            "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
+            "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
+            "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
+            "refresh_image_interval": "Delay between two refreshes, in seconds (5 by default). Only used if \"Refresh the image while ringing\" is enabled; lowering it sends more notifications."
+          }
+        },
+        "reconfigure": {
+          "title": "Intercom",
+          "data": {
+            "name": "Name",
+            "trigger_entity": "Trigger",
+            "camera_entity": "Camera",
+            "ring_timeout": "Delay before missed call",
+            "go2rtc_url": "go2rtc / Frigate URL",
+            "video_stream": "Video stream",
+            "audio_stream": "Audio stream (outdoor microphone)",
+            "talk_stream": "Talk stream (outdoor speaker)",
+            "notify_persons": "People to notify",
+            "notify_devices": "Phones",
+            "answer_with": "Answer button opens",
+            "ring_when_silent": "Ring even in silent mode",
+            "has_screen": "Screen at the doorbell",
+            "selfview": "Show my camera as an overlay",
+            "selfview_position": "Overlay position",
+            "selfview_ratio": "Overlay size",
+            "face_tracking_mobile": "Face tracking on phones",
+            "face_tracking_pc": "Face tracking on PCs",
+            "face_tracking_debug": "Face tracking debug",
+            "quick_action": "Quick action",
+            "quick_action_name": "Quick action button label",
+            "refresh_image": "Refresh the image while ringing",
+            "refresh_image_interval": "Refresh interval"
+          },
+          "data_description": {
+            "name": "Intercom name, used in notifications and entity names.",
+            "trigger_entity": "Entity that rings: doorbell visitor or button, input_button, event entity… A call starts when it turns \"on\" or, for a button or event, on every new press.",
+            "camera_entity": "Optional. Home Assistant camera of the doorbell. Used for the notification image (snapshot on press, refreshed image, live on iOS) and for the \"Show video\" button of the idle call window. Preferably choose the doorbell's Frigate camera. During a call the go2rtc / Frigate video has priority; the camera only stands in if it does not arrive.",
+            "ring_timeout": "How long the call rings unanswered before it is missed. A new press restarts it.",
+            "go2rtc_url": "Optional. Address of the go2rtc serving the doorbell, for example http://192.168.1.202:5000 for Frigate's. The bridge takes video and sound from it into the call. Leave empty for an intercom without bridge.",
+            "video_stream": "Name of the go2rtc stream whose video is sent into the call (video of the call window). Required when a go2rtc URL is set.",
+            "audio_stream": "Name of the go2rtc stream carrying the doorbell microphone: what you hear from the visitor. Required when a go2rtc URL is set.",
+            "talk_stream": "Name of the go2rtc stream that receives your voice and plays it on the doorbell speaker. Required when a go2rtc URL is set.",
+            "notify_persons": "Get a notification with the picture and an Answer button, in the HA app on their phone.",
+            "notify_devices": "Optional. By default every phone of each person is notified. If one of a person's phones is chosen here, only their chosen phones are.",
+            "answer_with": "Home Assistant call window: the HA app or browser opens the Intercom page and joins the call. LiveKit Meet: external site, link with a personal token.",
+            "ring_when_silent": "On: the notification rings on the alarm volume, even in silent or Do Not Disturb mode. Off: \"Interphone\" channel of the HA app, which follows silent mode (sound, vibration and Do Not Disturb override can be set in Android).",
+            "has_screen": "Check if a screen is installed at the doorbell: the call window then shows a button to show your camera to the visitor.",
+            "selfview": "Check to see your own camera, small, overlaid on the video during the call (requires a screen at the doorbell and the camera turned on).",
+            "selfview_position": "Corner of the image where my camera overlay is shown.",
+            "selfview_ratio": "Width of my camera overlay, as a percentage of the doorbell video width.",
+            "face_tracking_mobile": "Automatically crop the phone camera around the face.",
+            "face_tracking_pc": "Automatically crop the PC camera around the face, in square 1:1.",
+            "face_tracking_debug": "Show the detection rectangle and tracking arrow in the video, also visible to the other participant.",
+            "quick_action": "Optional. Adds a button to the notification (e.g. open the door): script, scene, button, lock, switch or cover. The phone asks to be unlocked first (Android 12+ and iOS).",
+            "quick_action_name": "Text of the quick action button in the notification. Defaults to the entity name.",
+            "refresh_image": "Android: the notification image is replaced regularly with a recent camera image while ringing. Needs the Camera field. Uses notifications (limit of about 500 per day per phone, imposed by Android/FCM, not by TocToc).",
+            "refresh_image_interval": "Delay between two refreshes, in seconds (5 by default). Only used if \"Refresh the image while ringing\" is enabled; lowering it sends more notifications."
+          }
+        }
+      },
+      "error": {
+        "stream_required": "Required when a go2rtc URL is set."
+      },
+      "abort": {
+        "reconfigure_successful": "Intercom updated."
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "call_state": {
+        "name": "Call state",
+        "state": {
+          "idle": "Idle",
+          "ringing": "Ringing",
+          "in_call": "In call"
+        }
+      },
+      "bridge_video": {
+        "name": "Bridge video",
+        "state": {
+          "ready": "Ready",
+          "connecting": "Connecting",
+          "error": "Error",
+          "unreachable": "Bridge unreachable"
+        },
+        "state_attributes": {
+          "erreur": { "name": "Error" },
+          "salle": { "name": "Room" },
+          "etat_salle": { "name": "Room state" }
+        }
+      }
+    },
+    "event": {
+      "call": {
+        "name": "Call",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "appel_demarre": "Call started",
+              "appel_repondu": "Call answered",
+              "appel_termine": "Call ended",
+              "appel_manque": "Call missed",
+              "appel_refuse": "Call declined"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "ring": {
+        "name": "Ring"
+      },
+      "hang_up": {
+        "name": "Hang up"
+      }
+    }
+  },
+  "services": {
+    "join": {
+      "name": "Join call",
+      "description": "Returns the LiveKit address and a temporary token letting the current user join the active call.",
+      "fields": {
+        "entity_id": {
+          "name": "Intercom",
+          "description": "Call state sensor of the intercom."
+        }
+      }
+    }
+  },
+  "selector": {
+    "answer_with": {
+      "options": {
+        "ha": "The Home Assistant call window",
+        "meet": "LiveKit Meet"
+      }
+    },
+    "selfview_position": {
+      "options": {
+        "bas-droite": "Bottom right",
+        "bas-gauche": "Bottom left",
+        "haut-droite": "Top right",
+        "haut-gauche": "Top left"
+      }
+    }
+  }
+}

@@ -1,0 +1,265 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Serveur LiveKit",
+        "description": "Serveur de conférence utilisé par les interphones. La clé et le secret API se trouvent dans les identifiants générés à l'installation de LiveKit.",
+        "data": {
+          "livekit_url": "URL LiveKit",
+          "livekit_external": "Utiliser un serveur LiveKit externe",
+          "api_key": "Clé API",
+          "api_secret": "Secret API",
+          "bridge_developer": "Utiliser un pont développeur externe",
+          "bridge_url": "URL du pont développeur",
+          "bridge_secret": "Secret du pont développeur"
+        },
+        "data_description": {
+          "livekit_url": "Adresse du serveur de conférence, joignable par les téléphones, par exemple wss://livekit.example.com.",
+          "livekit_external": "Désactivé : utiliser le serveur de l'application TocToc et ses identifiants automatiques. Activé : renseigner la clé et le secret du serveur externe.",
+          "api_key": "Identifiant API de LiveKit, utilisé par Home Assistant pour créer les appels.",
+          "api_secret": "Secret associé à la clé API.",
+          "bridge_developer": "Désactivé : utiliser le pont de l'application TocToc. Activé : utiliser un pont développeur sur un autre ordinateur. Arrêter manuellement l'autre pont avant la bascule.",
+          "bridge_url": "Adresse du pont développeur, par exemple http://192.168.1.10:8790. Conservée quand le mode développeur est désactivé.",
+          "bridge_secret": "Secret partagé avec le pont développeur. Conservé quand le mode développeur est désactivé."
+        }
+      },
+      "reconfigure": {
+        "title": "Serveur LiveKit",
+        "data": {
+          "livekit_url": "URL LiveKit",
+          "livekit_external": "Utiliser un serveur LiveKit externe",
+          "api_key": "Clé API",
+          "api_secret": "Secret API",
+          "bridge_developer": "Utiliser un pont développeur externe",
+          "bridge_url": "URL du pont développeur",
+          "bridge_secret": "Secret du pont développeur"
+        },
+        "data_description": {
+          "livekit_url": "Adresse du serveur de conférence, joignable par les téléphones, par exemple wss://livekit.example.com.",
+          "livekit_external": "Désactivé : utiliser le serveur de l'application TocToc. Activé : utiliser un serveur externe. Les identifiants externes sont conservés pour revenir en arrière.",
+          "api_key": "Identifiant API de LiveKit, utilisé par Home Assistant pour créer les appels.",
+          "api_secret": "Secret associé à la clé API.",
+          "bridge_developer": "Désactivé : utiliser le pont de l'application TocToc. Activé : utiliser un pont développeur sur un autre ordinateur. Arrêter manuellement l'autre pont avant la bascule.",
+          "bridge_url": "Adresse du pont développeur, par exemple http://192.168.1.10:8790. Conservée quand le mode développeur est désactivé.",
+          "bridge_secret": "Secret partagé avec le pont développeur. Conservé quand le mode développeur est désactivé."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de joindre le serveur LiveKit.",
+      "invalid_auth": "Clé ou secret API refusé par LiveKit.",
+      "invalid_url": "L'URL doit commencer par wss:// ou ws://.",
+      "livekit_credentials_required": "Une clé et un secret sont nécessaires pour un serveur externe.",
+      "bridge_secret_required": "Un secret est obligatoire en mode développeur.",
+      "bridge_url_required": "Une URL HTTP ou HTTPS est obligatoire en mode développeur."
+    },
+    "abort": {
+      "already_configured": "Ce serveur LiveKit est déjà configuré.",
+      "reconfigure_successful": "Configuration mise à jour.",
+      "wrong_server": "Pour changer de serveur LiveKit, ajoutez une nouvelle entrée.",
+      "bridge_discovered": "Application pont détectée."
+    }
+  },
+  "config_subentries": {
+    "intercom": {
+      "entry_type": "Interphone",
+      "initiate_flow": {
+        "user": "Ajouter un interphone",
+        "reconfigure": "Modifier l'interphone"
+      },
+      "step": {
+        "user": {
+          "title": "Interphone",
+          "description": "Le déclencheur peut être n'importe quelle entité : visiteur de la sonnette, bouton, entité événement… Les flux go2rtc sont nécessaires pour que la sonnette rejoigne l'appel.",
+          "data": {
+            "name": "Nom",
+            "trigger_entity": "Déclencheur",
+            "camera_entity": "Caméra",
+            "ring_timeout": "Délai avant appel manqué",
+            "go2rtc_url": "URL go2rtc / Frigate",
+            "video_stream": "Flux vidéo",
+            "audio_stream": "Flux audio (micro dehors)",
+            "talk_stream": "Flux de parole (haut-parleur dehors)",
+            "notify_persons": "Personnes à prévenir",
+            "notify_devices": "Téléphones",
+            "answer_with": "Le bouton Répondre ouvre",
+            "ring_when_silent": "Sonner même en mode silencieux",
+            "has_screen": "Écran à la sonnette",
+            "selfview": "Montrer ma caméra en incrustation",
+            "selfview_position": "Position de l'incrustation",
+            "selfview_ratio": "Taille de l'incrustation",
+            "face_tracking_mobile": "Suivi de tête sur téléphone",
+            "face_tracking_pc": "Suivi de tête sur PC",
+            "face_tracking_debug": "Debug du suivi de tête",
+            "quick_action": "Action rapide",
+            "quick_action_name": "Nom du bouton d'action rapide",
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie",
+            "refresh_image_interval": "Intervalle de rafraîchissement"
+          },
+          "data_description": {
+            "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
+            "trigger_entity": "Entité qui fait sonner : visiteur ou bouton de la sonnette, input_button, entité événement… Un appel démarre quand elle passe à « on » ou, pour un bouton ou un événement, à chaque nouvel appui.",
+            "camera_entity": "Facultatif. Caméra Home Assistant de la sonnette. Sert à l'image des notifications (capture au moment de l'appui, image rafraîchie, direct sur iOS) et au bouton « Voir la vidéo » de la fenêtre d'appel au repos. Choisir de préférence la caméra Frigate de la sonnette. Pendant un appel, la vidéo go2rtc / Frigate est prioritaire ; la caméra ne la remplace que si elle n'arrive pas.",
+            "ring_timeout": "Durée de sonnerie sans réponse avant que l'appel soit considéré comme manqué. Un nouvel appui la relance.",
+            "go2rtc_url": "Facultatif. Adresse du go2rtc qui diffuse la sonnette, par exemple http://192.168.1.202:5000 pour celui de Frigate. Le pont y prend la vidéo et le son pour les mettre dans l'appel. Laisser vide pour un interphone sans pont.",
+            "video_stream": "Nom du flux go2rtc dont la vidéo est envoyée dans l'appel (vidéo de la fenêtre d'appel). Obligatoire si l'URL go2rtc est indiquée.",
+            "audio_stream": "Nom du flux go2rtc qui porte le micro de la sonnette : ce que vous entendez du visiteur. Obligatoire si l'URL go2rtc est indiquée.",
+            "talk_stream": "Nom du flux go2rtc qui reçoit votre voix et la joue sur le haut-parleur de la sonnette. Obligatoire si l'URL go2rtc est indiquée.",
+            "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
+            "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
+            "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
+            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "selfview": "Cocher pour voir sa propre caméra, en petit, superposée sur la vidéo pendant l'appel (nécessite un écran à la sonnette et que la caméra soit activée).",
+            "selfview_position": "Coin de l'image où afficher l'incrustation de ma caméra.",
+            "selfview_ratio": "Largeur de l'incrustation de ma caméra, en pourcentage de la largeur de la vidéo de l'interphone.",
+            "face_tracking_mobile": "Recadrer automatiquement la caméra sur le visage sur téléphone.",
+            "face_tracking_pc": "Recadrer automatiquement la caméra sur le visage sur PC, au format carré 1:1.",
+            "face_tracking_debug": "Afficher le rectangle de détection et la flèche du suivi dans la vidéo, également visibles par le correspondant.",
+            "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
+            "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
+            "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
+            "refresh_image_interval": "Délai entre deux rafraîchissements, en secondes (5 par défaut). Pris en compte seulement si « Rafraîchir l'image pendant la sonnerie » est activé ; le réduire augmente le nombre de notifications envoyées."
+          }
+        },
+        "reconfigure": {
+          "title": "Interphone",
+          "data": {
+            "name": "Nom",
+            "trigger_entity": "Déclencheur",
+            "camera_entity": "Caméra",
+            "ring_timeout": "Délai avant appel manqué",
+            "go2rtc_url": "URL go2rtc / Frigate",
+            "video_stream": "Flux vidéo",
+            "audio_stream": "Flux audio (micro dehors)",
+            "talk_stream": "Flux de parole (haut-parleur dehors)",
+            "notify_persons": "Personnes à prévenir",
+            "notify_devices": "Téléphones",
+            "answer_with": "Le bouton Répondre ouvre",
+            "ring_when_silent": "Sonner même en mode silencieux",
+            "has_screen": "Écran à la sonnette",
+            "selfview": "Montrer ma caméra en incrustation",
+            "selfview_position": "Position de l'incrustation",
+            "selfview_ratio": "Taille de l'incrustation",
+            "face_tracking_mobile": "Suivi de tête sur téléphone",
+            "face_tracking_pc": "Suivi de tête sur PC",
+            "face_tracking_debug": "Debug du suivi de tête",
+            "quick_action": "Action rapide",
+            "quick_action_name": "Nom du bouton d'action rapide",
+            "refresh_image": "Rafraîchir l'image pendant la sonnerie",
+            "refresh_image_interval": "Intervalle de rafraîchissement"
+          },
+          "data_description": {
+            "name": "Nom de l'interphone, repris dans les notifications et les noms des entités.",
+            "trigger_entity": "Entité qui fait sonner : visiteur ou bouton de la sonnette, input_button, entité événement… Un appel démarre quand elle passe à « on » ou, pour un bouton ou un événement, à chaque nouvel appui.",
+            "camera_entity": "Facultatif. Caméra Home Assistant de la sonnette. Sert à l'image des notifications (capture au moment de l'appui, image rafraîchie, direct sur iOS) et au bouton « Voir la vidéo » de la fenêtre d'appel au repos. Choisir de préférence la caméra Frigate de la sonnette. Pendant un appel, la vidéo go2rtc / Frigate est prioritaire ; la caméra ne la remplace que si elle n'arrive pas.",
+            "ring_timeout": "Durée de sonnerie sans réponse avant que l'appel soit considéré comme manqué. Un nouvel appui la relance.",
+            "go2rtc_url": "Facultatif. Adresse du go2rtc qui diffuse la sonnette, par exemple http://192.168.1.202:5000 pour celui de Frigate. Le pont y prend la vidéo et le son pour les mettre dans l'appel. Laisser vide pour un interphone sans pont.",
+            "video_stream": "Nom du flux go2rtc dont la vidéo est envoyée dans l'appel (vidéo de la fenêtre d'appel). Obligatoire si l'URL go2rtc est indiquée.",
+            "audio_stream": "Nom du flux go2rtc qui porte le micro de la sonnette : ce que vous entendez du visiteur. Obligatoire si l'URL go2rtc est indiquée.",
+            "talk_stream": "Nom du flux go2rtc qui reçoit votre voix et la joue sur le haut-parleur de la sonnette. Obligatoire si l'URL go2rtc est indiquée.",
+            "notify_persons": "Reçoivent une notification avec l'image et un bouton Répondre, sur l'app HA de leur téléphone.",
+            "notify_devices": "Facultatif. Par défaut, tous les téléphones de chaque personne sont prévenus. Si un téléphone d'une personne est choisi ici, seuls ses téléphones choisis le sont.",
+            "answer_with": "Fenêtre d'appel de Home Assistant : l'app HA ou le navigateur s'ouvre sur la page Interphone et rejoint l'appel. LiveKit Meet : site externe, lien avec jeton personnel.",
+            "ring_when_silent": "Activé : la notification sonne sur le volume alarme, même en mode silencieux ou Ne pas déranger. Désactivé : canal « Interphone » de l'app HA, qui respecte le mode silencieux (son, vibration et passage outre Ne pas déranger réglables dans Android).",
+            "has_screen": "Cocher si un écran est installé à la sonnette : la fenêtre d'appel affiche alors un bouton pour montrer sa caméra au visiteur.",
+            "selfview": "Cocher pour voir sa propre caméra, en petit, superposée sur la vidéo pendant l'appel (nécessite un écran à la sonnette et que la caméra soit activée).",
+            "selfview_position": "Coin de l'image où afficher l'incrustation de ma caméra.",
+            "selfview_ratio": "Largeur de l'incrustation de ma caméra, en pourcentage de la largeur de la vidéo de l'interphone.",
+            "face_tracking_mobile": "Recadrer automatiquement la caméra sur le visage sur téléphone.",
+            "face_tracking_pc": "Recadrer automatiquement la caméra sur le visage sur PC, au format carré 1:1.",
+            "face_tracking_debug": "Afficher le rectangle de détection et la flèche du suivi dans la vidéo, également visibles par le correspondant.",
+            "quick_action": "Facultatif. Ajoute un bouton à la notification (ex. ouvrir la porte) : script, scène, bouton, serrure, interrupteur ou volet. Le téléphone demande le déverrouillage avant (Android 12+ et iOS).",
+            "quick_action_name": "Texte du bouton d'action rapide dans la notification. Par défaut, le nom de l'entité.",
+            "refresh_image": "Android : l'image de la notification est remplacée régulièrement par une image récente de la caméra tant que ça sonne. Nécessite le champ Caméra. Consomme des notifications (limite d'environ 500 par jour et par téléphone, imposée par Android/FCM, pas par TocToc).",
+            "refresh_image_interval": "Délai entre deux rafraîchissements, en secondes (5 par défaut). Pris en compte seulement si « Rafraîchir l'image pendant la sonnerie » est activé ; le réduire augmente le nombre de notifications envoyées."
+          }
+        }
+      },
+      "error": {
+        "stream_required": "Obligatoire quand une URL go2rtc est indiquée."
+      },
+      "abort": {
+        "reconfigure_successful": "Interphone mis à jour."
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "call_state": {
+        "name": "État de l'appel",
+        "state": {
+          "idle": "Inactif",
+          "ringing": "Sonne",
+          "in_call": "En cours"
+        }
+      },
+      "bridge_video": {
+        "name": "Vidéo du pont",
+        "state": {
+          "ready": "Prête",
+          "connecting": "Connexion",
+          "error": "Erreur",
+          "unreachable": "Pont injoignable"
+        },
+        "state_attributes": {
+          "erreur": { "name": "Erreur" },
+          "salle": { "name": "Salle" },
+          "etat_salle": { "name": "État de la salle" }
+        }
+      }
+    },
+    "event": {
+      "call": {
+        "name": "Appel",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "appel_demarre": "Appel démarré",
+              "appel_repondu": "Appel répondu",
+              "appel_termine": "Appel terminé",
+              "appel_manque": "Appel manqué",
+              "appel_refuse": "Appel refusé"
+            }
+          }
+        }
+      }
+    },
+    "button": {
+      "ring": {
+        "name": "Sonner"
+      },
+      "hang_up": {
+        "name": "Raccrocher"
+      }
+    }
+  },
+  "services": {
+    "join": {
+      "name": "Rejoindre l'appel",
+      "description": "Renvoie l'adresse LiveKit et un jeton temporaire permettant à l'utilisateur courant de rejoindre l'appel en cours.",
+      "fields": {
+        "entity_id": {
+          "name": "Interphone",
+          "description": "Capteur « État de l'appel » de l'interphone."
+        }
+      }
+    }
+  },
+  "selector": {
+    "answer_with": {
+      "options": {
+        "ha": "La fenêtre d'appel de Home Assistant",
+        "meet": "LiveKit Meet"
+      }
+    },
+    "selfview_position": {
+      "options": {
+        "bas-droite": "Bas à droite",
+        "bas-gauche": "Bas à gauche",
+        "haut-droite": "Haut à droite",
+        "haut-gauche": "Haut à gauche"
+      }
+    }
+  }
+}

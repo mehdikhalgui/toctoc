@@ -1,0 +1,6 @@
+aiohttp==3.14.5
+aiortc==1.17.2
+livekit==1.3.0
+# NumPy 2.4 Linux wheels require x86-64-v2, unavailable on some HA virtual machines.
+numpy==2.3.5; sys_platform == "linux"
+numpy==2.4.4; sys_platform != "linux"

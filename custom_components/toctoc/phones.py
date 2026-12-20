@@ -180,7 +180,7 @@ class Phones:
             # Live camera stream when the notification is expanded.
             if self.camera:
                 data["entity_id"] = self.camera
-            data = self._data(phone, phone.url, None, data)
+            data = self._data(phone, f"/{PANEL_URL_PATH}", None, data)
         else:
             image = ring.image
             if live and self.camera:
@@ -190,7 +190,7 @@ class Phones:
                 image = f"/api/camera_proxy/{self.camera}"
             data = self._data(
                 phone,
-                phone.url,
+                f"/{PANEL_URL_PATH}",
                 image,
                 {
                     "channel": self.ring_channel,
@@ -233,7 +233,7 @@ class Phones:
         return {
             "title": f"Appel pris : {self.name}",
             "message": f"Pris par {by}.",
-            "data": self._data(phone, phone.url, ring.image, {**extra, "actions": actions}),
+            "data": self._data(phone, f"/{PANEL_URL_PATH}", ring.image, {**extra, "actions": actions}),
         }
 
     async def taken(self, phones: list[Phone], ring: Ring, by: str) -> None:

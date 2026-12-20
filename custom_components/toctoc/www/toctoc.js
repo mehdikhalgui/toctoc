@@ -459,6 +459,7 @@ class TocToc extends EventTarget {
   _clearSession() {
     const session = this.session;
     this.session = null;
+    if (session) this._stopFaceCrop(session);
     session?.video?.detach();
     this.audioBox.replaceChildren();
     this._update();
@@ -514,6 +515,7 @@ class TocToc extends EventTarget {
       } catch (err) {
         // Turning it off never fails in a way the UI needs to show.
       }
+      this._stopFaceCrop(session);
       session.selfVideo = null;
     }
     this._update();
@@ -544,6 +546,7 @@ class TocToc extends EventTarget {
         target.camLost = false;
         target.selfVideo = publication?.videoTrack ?? null;
       }
+      if (isMobileDevice() && target.selfVideo) await this._applyFaceCrop(target);
     } catch (err) {
       target.camOn = false;
       target.selfVideo = null;
@@ -555,6 +558,28 @@ class TocToc extends EventTarget {
       }
     }
     target._camBusy = false;
+  }
+
+  // Phones only: replaces the outgoing camera track (and the self-view's own display) with a
+  // face-tracking crop (see face-crop.js) so both the viewer and the person we're calling see a
+  // compact, face-centered image instead of the raw, elongated phone frame. Best-effort: any
+  // failure (model not loaded yet, replaceTrack unsupported...) just leaves the raw track as-is.
+  async _applyFaceCrop(target) {
+    try {
+      const { FaceCropTrack } = await import(`${STATIC_URL}face-crop.js`);
+      target._faceCrop?.stop();
+      const crop = new FaceCropTrack(target.selfVideo.mediaStreamTrack);
+      target._faceCrop = crop;
+      await target.selfVideo.replaceTrack(crop.track, true);
+    } catch (err) {
+      console.warn("TocToc : recadrage visage indisponible", err);
+    }
+  }
+
+  // Stops a target's face-crop loop, if any (camera turned off, call/preview ending).
+  _stopFaceCrop(target) {
+    target._faceCrop?.stop();
+    target._faceCrop = null;
   }
 
   // Retries a camera that disappeared mid-stream (see LocalTrackUnpublished above), triggered by
@@ -746,6 +771,7 @@ class TocToc extends EventTarget {
   _dropPreview(id, preview) {
     const room = preview.lk;
     preview.lk = null;
+    this._stopFaceCrop(preview);
     room?.disconnect();
     preview.audioEls.clear();
     // A new room starts without the microphone or camera, even if they were on before.
@@ -810,6 +836,7 @@ class TocToc extends EventTarget {
     clearTimeout(preview.retryTimer);
     const room = preview.lk;
     preview.lk = null;
+    this._stopFaceCrop(preview);
     room?.disconnect();
     for (const element of preview.audioEls) element.remove();
     preview.audioEls.clear();
@@ -866,6 +893,7 @@ class TocToc extends EventTarget {
       } catch (err) {
         // Turning it off never fails in a way the UI needs to show.
       }
+      this._stopFaceCrop(preview);
       preview.selfVideo = null;
     }
     this.dispatchEvent(new Event("change"));

@@ -31,6 +31,8 @@ scp -r custom_components\toctoc root@192.168.1.201:/config/custom_components/
 ssh root@192.168.1.201 "ha core check && ha core restart"
 ```
 
+Au premier démarrage, TocToc télécharge automatiquement dans `www/vendor/mediapipe/` la bibliothèque de détection de visage (MediaPipe, pour le recadrage de la caméra sur téléphone) : elle n'est pas versionnée dans le dépôt (lib externe), ce qui demande un accès internet à ce moment-là seulement. Une fois téléchargée, elle est servie par HA comme le reste de l'interface, sans CDN. Si le téléchargement échoue (pas d'internet), seul le recadrage automatique du visage est désactivé, le reste de TocToc fonctionne normalement.
+
 ## Configuration (dans l'interface)
 
 1. **Paramètres → Appareils et services → Ajouter une intégration → TocToc.**
